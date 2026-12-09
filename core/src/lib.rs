@@ -13,6 +13,7 @@ pub mod native;
 pub mod nsbundle;
 pub mod resolve;
 pub mod subtle;
+pub mod text;
 
 pub use native::{align_up, dlerror, set_library_dirs, Field, Layout, Native, RecordLayout};
 pub use nativescript_metadata as metadata;

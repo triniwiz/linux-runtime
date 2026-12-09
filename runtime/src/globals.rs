@@ -204,7 +204,7 @@ fn resolve<'s>(
     }))
 }
 
-const PRELUDES: [(&str, &str); 7] = [
+const PRELUDES: [(&str, &str); 8] = [
     ("nativescript:tslib", include_str!("../../core/js/tslib.js")),
     (
         "nativescript:prelude",
@@ -221,6 +221,10 @@ const PRELUDES: [(&str, &str); 7] = [
         include_str!("../../core/js/workers.js"),
     ),
     ("nativescript:hmr", include_str!("../../core/js/hmr.js")),
+    (
+        "nativescript:builtins",
+        include_str!("../../core/js/builtins.js"),
+    ),
 ];
 
 /// Runs the JS preludes (console, web APIs, process...).
@@ -233,6 +237,7 @@ pub fn install<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State) -> Result<(), S
     crate::gobject::install(scope, natives);
     crate::modules::install_hmr(scope, natives);
     crate::app_bundle::install(scope, natives);
+    crate::text::install(scope).ok_or("failed to install TextEncoder/TextDecoder")?;
     for (name, code) in PRELUDES {
         let source = v8::String::new(scope, code).unwrap();
         let name = v8::String::new(scope, name).unwrap();

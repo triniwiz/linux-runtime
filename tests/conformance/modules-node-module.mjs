@@ -15,5 +15,5 @@ eq(fromDir('./plain.cjs').kind, 'commonjs', 'createRequire(folder URL/) resolves
 eq(require('./esm-fixtures/plain.cjs') === fromFile('./esm-fixtures/plain.cjs'), true, 'one module cache');
 
 let missing;
-try { await import('node:fs'); } catch (e) { missing = /Cannot find module/.test(e.message); }
-eq(missing, true, 'other node: modules stay unavailable');
+try { await import('node:fs'); } catch (e) { missing = e.message; }
+eq(missing, 'No such built-in module: node:fs', 'other node: modules stay unavailable');

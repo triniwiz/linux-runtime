@@ -3,7 +3,9 @@
 use crate::js::*;
 use crate::state::{state, State};
 use crate::sys::*;
-use nativescript_core::resolve::{dir_of, format_of, read_source, resolve, Format, Kind};
+use nativescript_core::resolve::{dir_of, format_of, is_builtin, read_source, resolve, Format, Kind};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -18,8 +20,21 @@ pub const CJS_IMPORT: &str = "__ns$i";
 pub type AddonInit = unsafe extern "C" fn(napi_env, napi_value) -> napi_value;
 
 thread_local! {
+    /// `ns:` / `node:` builtin modules, registered by the builtins prelude
+    static BUILTINS: RefCell<HashMap<String, napi_ref>> = RefCell::new(HashMap::new());
     /// set by napi_module_register while an addon is dlopen()ed
     pub static PENDING_MODULE: std::cell::Cell<Option<AddonInit>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn set_builtin(js: Js, name: String, exports: napi_value) {
+    let r = js.reference(exports, 1);
+    if let Some(old) = BUILTINS.with(|b| b.borrow_mut().insert(name, r)) {
+        js.delete_ref(old);
+    }
+}
+
+pub fn builtin(js: Js, name: &str) -> Option<napi_value> {
+    BUILTINS.with(|b| b.borrow().get(name).map(|r| js.deref(*r)))
 }
 
 fn exports_of(js: Js, module: napi_value) -> Load<napi_value> {
@@ -125,7 +140,12 @@ pub fn load_addon(st: &State, path: &Path) -> Load<napi_value> {
     Ok(exports)
 }
 
-fn require_any(st: &State, path: &Path) -> Load<napi_value> {
+#[cfg_attr(not(feature = "module_runner"), allow(unused_variables))]
+fn require_any(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> {
+    if is_builtin(path) {
+        let name = path.to_string_lossy();
+        return builtin(st.js(), &name).ok_or_else(|| Some(format!("No such built-in module: {name}")));
+    }
     match format_of(path) {
         Format::CommonJs => require_cjs(st, path),
         Format::Json => {
@@ -134,7 +154,7 @@ fn require_any(st: &State, path: &Path) -> Load<napi_value> {
         }
         Format::Addon => load_addon(st, path),
         #[cfg(feature = "module_runner")]
-        Format::Esm => crate::esm::require(st, path),
+        Format::Esm => crate::esm::require(st, path, pump),
         #[cfg(not(feature = "module_runner"))]
         Format::Esm => Err(Some(format!(
             "{}: ES modules aren't supported on this engine yet",
@@ -143,18 +163,35 @@ fn require_any(st: &State, path: &Path) -> Load<napi_value> {
     }
 }
 
-unsafe fn base_and_spec(env: napi_env, info: napi_callback_info) -> (PathBuf, String) {
+/// `createPumpingRequire` options, validated in JS.
+#[derive(Clone, Copy)]
+pub struct Pump {
+    pub deadline_seconds: f64,
+    pub return_pending: bool,
+}
+
+struct RequireData {
+    base: PathBuf,
+    pump: Option<Pump>,
+}
+
+unsafe fn base_and_spec(env: napi_env, info: napi_callback_info) -> (PathBuf, Option<Pump>, napi_value) {
     let (a, _, _, data) = cb_args::<1>(env, info);
-    let base = &*(data as *const PathBuf);
-    (base.clone(), Js(env).to_string(a[0]))
+    let data = &*(data as *const RequireData);
+    (data.base.clone(), data.pump, a[0])
 }
 
 unsafe extern "C" fn require_callback(env: napi_env, info: napi_callback_info) -> napi_value {
     let st = state(env);
-    let (base, spec) = base_and_spec(env, info);
+    let (base, pump, spec) = base_and_spec(env, info);
+    if st.js().type_of(spec) != 4 {
+        st.js().throw_type("require() expects a string specifier");
+        return null_mut();
+    }
+    let spec = st.js().to_string(spec);
     match resolve(&spec, &base, Kind::Require)
         .map_err(Some)
-        .and_then(|p| require_any(st, &p))
+        .and_then(|p| require_any(st, &p, pump))
     {
         Ok(v) => v,
         Err(Some(e)) => {
@@ -167,7 +204,8 @@ unsafe extern "C" fn require_callback(env: napi_env, info: napi_callback_info) -
 
 unsafe extern "C" fn require_resolve(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
-    let (base, spec) = base_and_spec(env, info);
+    let (base, _, spec) = base_and_spec(env, info);
+    let spec = js.to_string(spec);
     match resolve(&spec, &base, Kind::Require) {
         Ok(p) => js.string(&p.to_string_lossy()),
         Err(e) => {
@@ -178,12 +216,17 @@ unsafe extern "C" fn require_resolve(env: napi_env, info: napi_callback_info) ->
 }
 
 unsafe extern "C" fn drop_base(_: napi_env, data: *mut c_void, _: *mut c_void) {
-    drop(Box::from_raw(data as *mut PathBuf));
+    drop(Box::from_raw(data as *mut RequireData));
 }
 
 /// `require` resolving relative to `dir`.
 pub fn require_function(js: Js, dir: &Path) -> napi_value {
-    let base = Box::into_raw(Box::new(dir.to_path_buf())) as *mut c_void;
+    require_function_with(js, dir, None)
+}
+
+/// `require` relative to `dir`; with `pump`, an ES module awaiting at top level runs the loop.
+pub fn require_function_with(js: Js, dir: &Path, pump: Option<Pump>) -> napi_value {
+    let base = Box::into_raw(Box::new(RequireData { base: dir.to_path_buf(), pump })) as *mut c_void;
     let require = js.function("require", Some(require_callback), base);
     js.set(
         require,
@@ -200,8 +243,8 @@ pub fn run_entry(st: &State, path: &Path) -> Load<()> {
         #[cfg(feature = "module_runner")]
         Format::Esm => crate::esm::run_entry(st, path),
         #[cfg(not(feature = "module_runner"))]
-        Format::Esm => require_any(st, path).map(|_| ()),
-        Format::CommonJs => require_any(st, path).map(|_| ()),
+        Format::Esm => require_any(st, path, None).map(|_| ()),
+        Format::CommonJs => require_any(st, path, None).map(|_| ()),
         _ => Err(Some(format!("{} isn't a script", path.display()))),
     }
 }

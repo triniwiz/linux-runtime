@@ -21,6 +21,7 @@ mod structs;
 mod subtle;
 mod tagged;
 mod tasks;
+mod text;
 mod thunks;
 mod workers;
 
@@ -318,6 +319,12 @@ impl Drop for Runtime {
 pub(crate) fn throw_error(scope: &mut v8::PinScope, message: &str) {
     let message = v8::String::new(scope, message).unwrap();
     let error = v8::Exception::error(scope, message);
+    scope.throw_exception(error);
+}
+
+pub(crate) fn throw_type_error(scope: &mut v8::PinScope, message: &str) {
+    let message = v8::String::new(scope, message).unwrap();
+    let error = v8::Exception::type_error(scope, message);
     scope.throw_exception(error);
 }
 

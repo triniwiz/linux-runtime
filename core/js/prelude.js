@@ -74,6 +74,8 @@
     return body.length ? `${prefix}{ ${body.join(', ')} }` : `${prefix}{}`;
   }
 
+  const num = (n) => (Object.is(n, -0) ? '-0' : String(n));
+
   function format(args) {
     let i = 0;
     let out = '';
@@ -85,9 +87,9 @@
         const v = args[i++];
         switch (m) {
           case '%s': return typeof v === 'string' ? v : inspect(v, 0, [], false);
-          case '%d':
-          case '%i': return typeof v === 'bigint' ? `${v}n` : String(Math.trunc(Number(v)));
-          case '%f': return String(Number(v));
+          case '%d': return typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : num(Number(v));
+          case '%i': return typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : num(parseInt(v));
+          case '%f': return typeof v === 'symbol' ? 'NaN' : num(parseFloat(v));
           case '%j': return JSON.stringify(v);
           case '%c': return '';
           default: return inspect(v, 0, [], true);
@@ -99,6 +101,13 @@
     }
     return out;
   }
+
+  // ns:util's, so console and the module share one formatter
+  natives.inspect = (value, options) => {
+    const depth = options && typeof options.depth === 'number' ? options.depth : 2;
+    return inspect(value, 2 - depth, [], true);
+  };
+  natives.format = (...args) => format(args);
 
   const counts = new Map();
   const timers = new Map();

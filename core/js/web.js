@@ -130,34 +130,6 @@
   define('URL', URL);
   define('URLSearchParams', URLSearchParams);
 
-  class TextEncoder {
-    get encoding() { return 'utf-8'; }
-    encode(input = '') { return natives.textEncode(String(input)); }
-    encodeInto(input, dest) {
-      const [read, written] = natives.textEncodeInto(String(input), dest);
-      return { read, written };
-    }
-  }
-  class TextDecoder {
-    #fatal;
-    #ignoreBOM;
-    constructor(label = 'utf-8', options = {}) {
-      if (!['utf-8', 'utf8', 'unicode-1-1-utf-8'].includes(String(label).toLowerCase())) {
-        throw new RangeError(`The encoding '${label}' is not supported`);
-      }
-      this.#fatal = !!options.fatal;
-      this.#ignoreBOM = !!options.ignoreBOM;
-    }
-    get encoding() { return 'utf-8'; }
-    get fatal() { return this.#fatal; }
-    get ignoreBOM() { return this.#ignoreBOM; }
-    decode(input) {
-      if (input === undefined) return '';
-      return natives.textDecode(input, this.#fatal, this.#ignoreBOM);
-    }
-  }
-  define('TextEncoder', TextEncoder);
-  define('TextDecoder', TextDecoder);
 
   define('btoa', (input) => {
     const out = natives.btoa(String(input));
