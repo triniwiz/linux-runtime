@@ -25,6 +25,7 @@ qsort(nums, nums.length, 4, (a, b) => int(a) - int(b)); // JS function as a C ca
 | [`runtime/`](runtime) | The V8 runtime (rusty_v8): C interop, ES modules and CommonJS, fetch and WebSocket, workers, DevTools |
 | [`cli/`](cli) | `ns-linux`, the runtime executable |
 | [`napi/`](napi), [`engines/`](engines) | The same runtime over Node-API, on QuickJS, V8, JavaScriptCore and Hermes ([engines/README.md](engines/README.md)) |
+| [`icu/`](icu) | `@nativescript/linux-icu`: ICU's data for `Intl` in the V8 runtimes, built by `scripts/build-icu.sh` ([icu/README.md](icu/README.md)) |
 | [`linux-napi/`](linux-napi) | `@nativescript/linux-napi`: the C interop as a Node.js addon, with GTK 4 and GTK 3 metadata ([linux-napi/README.md](linux-napi/README.md)) |
 | [`npm/`](npm) | Package template and typings for the npm packages |
 | [`tests/conformance/`](tests/conformance) | Scripts every runtime has to pass |
@@ -82,6 +83,27 @@ export NS_METADATA=metadata-generator/tests/TestOutput/metadata-$(uname -m).bin
 - `--metadata` and `NS_METADATA` take one file or a `:`-separated list, like the Node-API addon.
 - `--watch` restarts the script when its files change.
 - `NS_V8_FLAGS` passes flags to V8.
+
+## Intl and ICU Data
+
+The V8 runtimes don't bundle ICU's data. `Intl`, `localeCompare` and the `toLocale*String`
+methods need it, and without it they throw `Internal error. Icu error`. Apps add
+`@nativescript/linux-icu`, a plugin whose `libnativescript_icu.so` the CLI stages into `lib/`. The
+runtime loads it from `lib/` or next to the executable before V8 starts, and checks its ICU major
+version against V8's. Debug builds print a warning when there's none. `NS_ICU_LIBRARY` points at
+another copy (only while the envOverrides fuse is on). The default locale follows `LC_ALL`,
+`LC_MESSAGES` and `LANG`.
+
+```sh
+scripts/build-icu.sh            # -> target/icu/<arch>/libnativescript_icu.so
+NS_ICU_LIBRARY=$PWD/target/icu/$( [ "$(uname -m)" = x86_64 ] && echo x64 || echo arm64 )/libnativescript_icu.so \
+  ./target/release/ns-linux -e "console.log(new Intl.NumberFormat('de-DE').format(1234.5))"
+```
+
+The library is data only (no code, no libc). It holds the `icudtl` crate's ICU 77 data, a drop-in
+for Deno's `deno_core_icudata` with current IANA time zones. The script builds any architecture
+from any host with clang and lld. To bundle the data into the executable instead, build with
+`--features nativescript-runtime/embed-icu` (or `nativescript-v8/embed-icu`).
 
 C structs are globals under their typedef name (`GdkRGBA`, `graphene_rect_t`, `GList`). The struct
 tag (`_GdkRGBA`) is the same constructor.
@@ -274,8 +296,8 @@ packs an app folder into a read-only `app.nsbundle`, optionally encrypted, and s
 scripts/pack-npm.sh 0.1.0
 ```
 
-This builds `@nativescript/linux` (V8), the Node-API engine packages and `@nativescript/linux-napi`
-into `dist/npm/`, for the host architecture. `ENGINES="quickjs v8 napi"` limits the packages, and
+This builds `@nativescript/linux` (V8), the Node-API engine packages, `@nativescript/linux-napi` and
+`@nativescript/linux-icu` into `dist/npm/`, for the host architecture. `ENGINES="quickjs v8 napi"` limits the packages, and
 `STRICT=1` fails instead of skipping one that can't be built. The packages take their metadata from
 `metadata-generator/tests/TestOutput` (`METADATA`), and linux-napi its GTK 3 metadata from
 `TestOutput-gtk3` (`METADATA_GTK3`).

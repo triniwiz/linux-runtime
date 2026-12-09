@@ -6,7 +6,7 @@
 #
 # Usage: scripts/release-build-portable.sh <version>      e.g. 0.1.0-alpha.3
 #   VOLUME=...    build volume (default: ns-release-portable-<arch>)
-#   ENGINES=...   default: quickjs v8 jsc hermes napi (see pack-npm.sh)
+#   ENGINES=...   default: quickjs v8 jsc hermes napi icu (see pack-npm.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:?usage: $0 <version>}"
@@ -16,7 +16,7 @@ case "$(uname -m)" in
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 VOLUME="${VOLUME:-ns-release-portable-$ARCH}"
-ENGINES="${ENGINES-quickjs v8 jsc hermes napi}"
+ENGINES="${ENGINES-quickjs v8 jsc hermes napi icu}"
 GLIBC_MAX=2.28
 
 for target in portable sdk; do

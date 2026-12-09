@@ -13,6 +13,13 @@ path = "src/main.rs"
 cc = "1"
 
 [dependencies]
+nativescript-core.workspace = true
 nativescript-napi = { path = "../../napi", features = ["compat"] }
 nativescript-napi-buffer = { path = "../buffer" }
 v8.workspace = true
+icudtl = { workspace = true, optional = true }
+
+[features]
+# Bundles ICU's data (~10.8 MB) into the runtime instead of taking it from
+# @nativescript/linux-icu (lib/libnativescript_icu.so) at startup.
+embed-icu = ["dep:icudtl"]

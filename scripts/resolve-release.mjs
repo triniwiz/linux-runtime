@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
 // engine -> npm package; every package carries both x64 and arm64.
-// napi is the linux-napi addon (pack-npm.sh treats it as an engine).
+// napi is the linux-napi addon and icu the ICU data plugin (pack-npm.sh treats both as engines).
 const PACKAGES = {
   classic: "@nativescript/linux",
   quickjs: "@nativescript/linux-quickjs",
@@ -19,6 +19,7 @@ const PACKAGES = {
   jsc: "@nativescript/linux-jsc",
   hermes: "@nativescript/linux-hermes",
   napi: "@nativescript/linux-napi",
+  icu: "@nativescript/linux-icu",
 };
 const ENGINES = Object.keys(PACKAGES);
 
