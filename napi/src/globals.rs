@@ -95,8 +95,8 @@ pub(crate) unsafe extern "C" fn lookup_get(env: napi_env, info: napi_callback_in
             getter: None,
             setter: None,
             value,
-            // configurable, not writable / enumerable
-            attributes: 4,
+            // writable and configurable, not enumerable: scripts may define their own global with a C name
+            attributes: 1 | 4,
             data: null_mut(),
         };
         napi_define_properties(env, target, 1, &desc);

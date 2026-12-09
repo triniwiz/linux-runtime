@@ -42,11 +42,12 @@ pub fn install_interceptor(template: &v8::Local<v8::ObjectTemplate>) {
                                 let context = scope.get_current_context();
                                 let global = context.global(scope);
                                 st.memoizing.set(true);
+                                // writable: scripts may define their own global with a C name (`comment`, `open`)
                                 global.define_own_property(
                                     scope,
                                     key,
                                     value,
-                                    v8::PropertyAttribute::READ_ONLY,
+                                    v8::PropertyAttribute::DONT_ENUM,
                                 );
                                 st.memoizing.set(false);
                             }
@@ -81,7 +82,7 @@ pub fn install_interceptor(template: &v8::Local<v8::ObjectTemplate>) {
                                 MetaKind::Interface | MetaKind::Protocol | MetaKind::Undefined
                             ) =>
                         {
-                            rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
+                            rv.set_int32(v8::PropertyAttribute::DONT_ENUM.as_u32() as i32);
                             v8::Intercepted::kYes
                         }
                         _ => v8::Intercepted::kNo,
