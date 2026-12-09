@@ -7,9 +7,10 @@
 #   METADATA_GTK3=<dir>          GTK 3 metadata + typings for linux-napi's gtk3 entry
 #                                default: metadata-generator/tests/TestOutput-gtk3
 #   MDG=<generator bin dir>      metadata-generator + lib/clang, for app/plugin native code
-#   ENGINES="quickjs v8 jsc hermes napi"  packages besides @nativescript/linux (V8): the
+#   ENGINES="quickjs v8 jsc hermes napi icu"  packages besides @nativescript/linux (V8): the
 #                                Node-API engines (jsc needs libjavascriptcoregtk, hermes
-#                                engines/hermes/build-hermes.sh) and napi, the linux-napi addon
+#                                engines/hermes/build-hermes.sh), napi (the linux-napi addon) and
+#                                icu (@nativescript/linux-icu, ICU data for the V8 runtimes)
 #   STRICT=1                     fail instead of skipping an engine that can't be built (CI)
 #
 # Layout (see nativescript-cli lib/services/linux-project-service.ts):
@@ -22,6 +23,8 @@
 #   framework/tools/<x64|arm64>/hermesc              Hermes bytecode compiler (linux-hermes)
 # linux-napi: linux.<x64|arm64>.node, metadata-<x86_64|aarch64>.bin, typings/,
 #   metadata-gtk3-<x86_64|aarch64>.bin, typings-gtk3/
+# linux-icu: a NativeScript plugin, platforms/linux/lib/<x64|arm64>/libnativescript_icu.so
+#   (staged into the app's lib/ by the CLI, loaded by the runtime; scripts/build-icu.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,7 +41,7 @@ case "$RUST_ARCH" in
 esac
 [ -f "$METADATA/metadata-$RUST_ARCH.bin" ] || { echo "missing $METADATA/metadata-$RUST_ARCH.bin" >&2; exit 1; }
 
-ENGINES="${ENGINES-quickjs v8 jsc hermes napi}"
+ENGINES="${ENGINES-quickjs v8 jsc hermes napi icu}"
 BUILT=()
 skip() {
     echo "warning: skipping linux-$1, $2" >&2
@@ -51,6 +54,9 @@ for e in $ENGINES; do
         napi)
             # its own workspace (nativescript-napi without the engine feature)
             if (cd linux-napi && cargo build --release); then BUILT+=(napi); else skip napi "its build failed"; fi
+            continue ;;
+        icu)
+            if scripts/build-icu.sh target/icu "$ARCH"; then BUILT+=(icu); else skip icu "its build failed"; fi
             continue ;;
     esac
     if cargo build --release -p "nativescript-$e"; then
@@ -141,6 +147,34 @@ pack_addon() {
     (cd "$out" && npm pack --silent --pack-destination ..)
 }
 
+pack_icu() {
+    local out="dist/npm/linux-icu"
+    local crate
+    crate="$(cargo metadata --format-version 1 --features nativescript-runtime/embed-icu | python3 -c '
+import json, os, sys
+print(os.path.dirname(next(p for p in json.load(sys.stdin)["packages"] if p["name"] == "icudtl")["manifest_path"]))')"
+    rm -rf "$out"
+    mkdir -p "$out/platforms/linux/lib/$ARCH"
+    install -m 644 "target/icu/$ARCH/libnativescript_icu.so" "$out/platforms/linux/lib/$ARCH/"
+    cp icu/README.md "$out/"
+    cp "$crate/LICENSE-ICU" "$crate/LICENSE-MIT" "$out/"
+    # "nativescript" makes it a plugin; the CLI warns about plugins whose platforms.linux is
+    # newer than the installed runtime, so it names the oldest runtime instead of this version.
+    cat > "$out/package.json" <<JSON
+{
+  "name": "@nativescript/linux-icu",
+  "version": "$VERSION",
+  "description": "ICU data for the NativeScript Linux runtime: Intl, localeCompare, toLocale*String",
+  "license": "Unicode-3.0 AND MIT",
+  "repository": "github:NativeScript/linux",
+  "keywords": ["NativeScript", "Linux", "ICU", "Intl"],
+  "files": ["platforms", "README.md", "LICENSE-ICU", "LICENSE-MIT"],
+  "nativescript": { "platforms": { "linux": "0.1.0-alpha.0" } }
+}
+JSON
+    (cd "$out" && npm pack --silent --pack-destination ..)
+}
+
 pack linux ns-linux "V8" v8
 for e in "${BUILT[@]}"; do
     case $e in
@@ -149,6 +183,7 @@ for e in "${BUILT[@]}"; do
         jsc) pack linux-jsc ns-linux-jsc "JavaScriptCore, Node-API; needs WebKitGTK's libjavascriptcoregtk" jsc ;;
         hermes) pack linux-hermes ns-linux-hermes "Hermes, Node-API" hermes ;;
         napi) pack_addon ;;
+        icu) pack_icu ;;
     esac
 done
 ls -la dist/npm/*.tgz

@@ -7,6 +7,7 @@ pub mod closure;
 pub mod config;
 pub mod glib;
 pub mod gobject;
+pub mod icu;
 pub mod longdouble;
 pub mod native;
 pub mod nsbundle;

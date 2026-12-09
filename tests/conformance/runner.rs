@@ -24,6 +24,16 @@ fn build_addon(repo: &Path) -> Option<()> {
     status.success().then_some(())
 }
 
+/// @nativescript/linux-icu's library for the V8 engines (web-intl.js), `None` without a C
+/// compiler. One folder per engine binary: the engines' suites run at the same time.
+fn build_icu(repo: &Path, bin: &str) -> Option<PathBuf> {
+    let name = Path::new(bin).file_name()?.to_string_lossy().into_owned();
+    let out = repo.join("target/icu-test").join(name);
+    let status = Command::new("bash").arg(repo.join("scripts/build-icu.sh")).arg(&out).current_dir(repo).status().ok()?;
+    let arch = if cfg!(target_arch = "x86_64") { "x64" } else { "arm64" };
+    status.success().then(|| out.join(arch).join("libnativescript_icu.so"))
+}
+
 /// Serves tests/conformance/http-fixtures for HTTP module imports; returns its origin.
 fn http_fixtures(dir: PathBuf) -> String {
     use std::io::{BufRead, BufReader, Write};
@@ -54,8 +64,12 @@ fn http_fixtures(dir: PathBuf) -> String {
 }
 
 /// (exit success, stderr), killed after 30s.
-fn run_script(bin: &str, meta: &Path, script: &Path, http: &str) -> (bool, String) {
-    let mut child = Command::new(bin)
+fn run_script(bin: &str, meta: &Path, script: &Path, http: &str, icu: Option<&Path>) -> (bool, String) {
+    let mut command = Command::new(bin);
+    if let Some(icu) = icu {
+        command.env("NS_ICU_LIBRARY", icu);
+    }
+    let mut child = command
         .env("NS_TEST_HTTP", http)
         // `gc()` for tests of GC-driven behavior (V8 engines; the others skip those parts)
         .env("NS_V8_FLAGS", "--expose-gc")
@@ -96,6 +110,7 @@ pub fn run_suite(bin: &str) {
     let dir = repo.join("tests/conformance");
     let http = http_fixtures(dir.join("http-fixtures"));
     let has_addon = build_addon(&repo).is_some();
+    let icu = build_icu(&repo, bin);
     let mut scripts: Vec<(PathBuf, Option<String>)> = Vec::new();
     for (sub, failing) in [("", false), ("fail", true)] {
         for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
@@ -116,10 +131,10 @@ pub fn run_suite(bin: &str) {
         let handles: Vec<_> = scripts
             .iter()
             .map(|(script, expect)| {
-                let (meta, dir, http) = (&meta, &dir, &http);
+                let (meta, dir, http, icu) = (&meta, &dir, &http, icu.as_deref());
                 s.spawn(move || {
                     let name = script.strip_prefix(dir).unwrap().display().to_string();
-                    let (ok, stderr) = run_script(bin, meta, script, http);
+                    let (ok, stderr) = run_script(bin, meta, script, http, icu);
                     match expect {
                         None if !ok => Some(format!("{name}: failed\n{stderr}")),
                         Some(e) if ok => Some(format!("{name}: expected a failure ({e})")),

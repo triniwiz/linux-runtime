@@ -34,6 +34,16 @@ use std::sync::Once;
 
 static V8_INIT: Once = Once::new();
 
+/// Hands V8 ICU's data before `V8::initialize`, from @nativescript/linux-icu (or the
+/// `embed-icu` build); see `nativescript_core::icu`.
+fn init_icu() {
+    #[cfg(feature = "embed-icu")]
+    let embedded = Some(icudtl::ICU_DATA);
+    #[cfg(not(feature = "embed-icu"))]
+    let embedded = None;
+    nativescript_core::icu::init(77, embedded, v8::icu::set_common_data_77, v8::icu::set_default_locale);
+}
+
 /// V8 flags (e.g. `linux.v8Flags`); only before the first runtime starts V8.
 pub fn set_v8_flags(flags: &str) -> Result<(), String> {
     if V8_INIT.is_completed() {
@@ -76,6 +86,7 @@ impl Runtime {
     fn build(metadata: Arc<MetaSet>, parent: Option<workers::Parent>) -> Result<Self, String> {
         V8_INIT.call_once(|| {
             let platform = v8::new_custom_platform(0, false, false, tasks::Platform).make_shared();
+            init_icu();
             v8::V8::initialize_platform(platform);
             v8::V8::initialize();
         });

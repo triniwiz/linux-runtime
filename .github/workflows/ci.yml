@@ -42,6 +42,10 @@ jobs:
           jsc: "true"
       - name: Runtime, core and CLI
         run: cargo test --release -p nativescript-metadata -p nativescript-core -p nativescript-runtime -p nativescript-cli
+      # @nativescript/linux-icu: the host's arch with cc, the other one cross (clang + lld);
+      # the conformance suites above already ran web-intl.js against the host's build
+      - name: ICU data library (linux-icu)
+        run: scripts/build-icu.sh target/icu x64 arm64
       # the Node-API engines link different shims into the same crates, so each runs on its own
       - name: QuickJS (Node-API)
         run: cargo test --release -p nativescript-quickjs
