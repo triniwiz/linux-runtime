@@ -639,14 +639,11 @@ napi_status napi_throw_range_error(napi_env env, const char *code, const char *m
         return napi_pending_exception;
     }
 
-    JSValue error = JS_NewError(env->context);
-    JS_SetPropertyStr(env->context, error, "message", JS_NewString(env->context, msg));
+    JSValue error = JS_NewRangeError(env->context, "%s", msg);
 
     if (code != NULL) {
         JS_SetPropertyStr(env->context, error, "code", JS_NewString(env->context, code));
     }
-
-    JS_SetPropertyStr(env->context, error, "name", JS_NewString(env->context, "RangeError"));
 
     JS_Throw(env->context, error);
 
@@ -662,14 +659,11 @@ napi_status napi_throw_type_error(napi_env env, const char *code, const char *ms
         return napi_pending_exception;
     }
 
-    JSValue error = JS_NewError(env->context);
-    JS_SetPropertyStr(env->context, error, "message", JS_NewString(env->context, msg));
+    JSValue error = JS_NewTypeError(env->context, "%s", msg);
 
     if (code != NULL) {
         JS_SetPropertyStr(env->context, error, "code", JS_NewString(env->context, code));
     }
-
-    JS_SetPropertyStr(env->context, error, "name", JS_NewString(env->context, "TypeError"));
 
     JS_Throw(env->context, error);
 
@@ -3323,6 +3317,11 @@ napi_status napi_get_new_target(napi_env env, napi_callback_info callbackInfo, n
     CHECK_ARG(callbackInfo)
     CHECK_ARG(result)
 
+    // NULL outside a construct call, as in Node
+    if (JS_IsUndefined(callbackInfo->newTarget)) {
+        *result = NULL;
+        return napi_clear_last_error(env);
+    }
     return CreateScopedResult(env, JS_DupValue(env->context, callbackInfo->newTarget), result);
 }
 
@@ -3384,9 +3383,16 @@ CallConstructor(JSContext *context, JSValueConst newTarget, int argc, JSValueCon
     FunctionInfo *constructorInfo = (FunctionInfo *) JS_GetOpaque(*data,
                                                                   env->runtime->constructorClassId);
 
-    JSValue prototype = JS_GetPropertyStr(context, newTarget, "prototype");
-    JSValue thisValue = JS_NewObjectProto(context, prototype);
-    JS_FreeValue(context, prototype);
+    // a construct call passes new.target, always a constructor; a plain call passes its receiver
+    JSValue thisValue;
+    if (JS_IsConstructor(context, newTarget)) {
+        JSValue prototype = JS_GetPropertyStr(context, newTarget, "prototype");
+        thisValue = JS_NewObjectProto(context, prototype);
+        JS_FreeValue(context, prototype);
+    } else {
+        thisValue = JS_DupValue(context, newTarget);
+        newTarget = JS_UNDEFINED;
+    }
 
     struct napi_callback_info__ callbackInfo = {newTarget,
                                                 thisValue,
@@ -3408,8 +3414,8 @@ CallConstructor(JSContext *context, JSValueConst newTarget, int argc, JSValueCon
     if (result) {
         returnValue = *((JSValue *) result);
         JS_DupValue(env->context, returnValue);
-        JS_FreeValue(env->context, thisValue);
     }
+    JS_FreeValue(env->context, thisValue);
 
     assert(LIST_FIRST(&env->handleScopeList) == &handleScope &&
            "napi_close_handle_scope() or napi_close_escapable_handle_scope() should follow FILO rule.");

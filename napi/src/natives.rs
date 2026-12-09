@@ -13,13 +13,6 @@ fn start() -> Instant {
     *START.get_or_init(Instant::now)
 }
 
-fn bytes_of<'a>(js: Js, v: napi_value) -> &'a [u8] {
-    match js.buffer_of(v) {
-        Some((p, len)) if !p.is_null() => unsafe { std::slice::from_raw_parts(p, len) },
-        _ => &[],
-    }
-}
-
 unsafe extern "C" fn print(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
     let (a, argc, ..) = cb_args::<3>(env, info);
@@ -133,56 +126,6 @@ unsafe extern "C" fn url_set(env: napi_env, info: napi_callback_info) -> napi_va
     } else {
         js.null()
     }
-}
-
-unsafe extern "C" fn text_encode(env: napi_env, info: napi_callback_info) -> napi_value {
-    let js = Js(env);
-    let (a, ..) = cb_args::<1>(env, info);
-    let s = if js.type_of(a[0]) == UNDEFINED {
-        String::new()
-    } else {
-        js.to_string(a[0])
-    };
-    js.uint8array(s.as_bytes())
-}
-
-unsafe extern "C" fn text_decode(env: napi_env, info: napi_callback_info) -> napi_value {
-    let js = Js(env);
-    let (a, ..) = cb_args::<3>(env, info);
-    let bytes = bytes_of(js, a[0]);
-    let bytes = if js.bool_of(a[2]) {
-        bytes
-    } else {
-        bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
-    };
-    if js.bool_of(a[1]) {
-        match std::str::from_utf8(bytes) {
-            Ok(s) => js.string(s),
-            Err(_) => {
-                js.throw_type("The encoded data was not valid for encoding utf-8");
-                std::ptr::null_mut()
-            }
-        }
-    } else {
-        js.string(&String::from_utf8_lossy(bytes))
-    }
-}
-
-/// textEncodeInto(string, view) -> [read UTF-16 units, written bytes]
-unsafe extern "C" fn text_encode_into(env: napi_env, info: napi_callback_info) -> napi_value {
-    let js = Js(env);
-    let (a, ..) = cb_args::<2>(env, info);
-    let text = js.to_string(a[0]);
-    let Some((p, len)) = js.buffer_of(a[1]).filter(|(p, _)| !p.is_null()) else {
-        return js.array(&[js.number(0.0), js.number(0.0)]);
-    };
-    let mut written = text.len().min(len);
-    while !text.is_char_boundary(written) {
-        written -= 1;
-    }
-    std::ptr::copy_nonoverlapping(text.as_ptr(), p as *mut u8, written);
-    let read = text[..written].encode_utf16().count();
-    js.array(&[js.number(read as f64), js.number(written as f64)])
 }
 
 /// Latin-1 bytes of a string, None if it has characters above U+00FF.
@@ -314,15 +257,25 @@ unsafe extern "C" fn env_keys(env: napi_env, _: napi_callback_info) -> napi_valu
 }
 
 /// Object handed to the JS preludes.
+/// setBuiltin(name, exports): an `ns:` / `node:` module
+unsafe extern "C" fn set_builtin(env: napi_env, info: napi_callback_info) -> napi_value {
+    let js = Js(env);
+    let (a, ..) = cb_args::<2>(env, info);
+    crate::modules::set_builtin(js, js.to_string(a[0]), a[1]);
+    std::ptr::null_mut()
+}
+
+#[cfg(feature = "module_runner")]
+unsafe extern "C" fn dev_host(env: napi_env, _info: napi_callback_info) -> napi_value {
+    crate::esm::dev_host(crate::state::state(env)).unwrap_or(std::ptr::null_mut())
+}
+
 pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
     let natives = js.object();
     for (name, cb) in [
         ("print", print as Cb),
         ("urlParse", url_parse),
         ("urlSet", url_set),
-        ("textEncode", text_encode),
-        ("textDecode", text_decode),
-        ("textEncodeInto", text_encode_into),
         ("btoa", btoa),
         ("atob", atob),
         ("randomFill", random_fill),
@@ -335,6 +288,7 @@ pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
         ("getenv", getenv),
         ("setenv", setenv),
         ("envKeys", env_keys),
+        ("setBuiltin", set_builtin),
     ] {
         js.set(
             natives,
@@ -342,6 +296,8 @@ pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
             js.function(name, Some(cb), std::ptr::null_mut()),
         );
     }
+    #[cfg(feature = "module_runner")]
+    js.set(natives, "devHost", js.function("devHost", Some(dev_host), std::ptr::null_mut()));
     for (name, cb) in crate::gobject::NATIVES {
         js.set(natives, name, js.function(name, Some(cb), std::ptr::null_mut()));
     }

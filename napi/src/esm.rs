@@ -11,7 +11,7 @@
 //! is rewritten to go through the runner.
 
 use crate::js::*;
-use crate::modules::{load_addon, require_cjs, Load, CJS_IMPORT};
+use crate::modules::{load_addon, require_cjs, Load, Pump, CJS_IMPORT};
 use crate::state::{current, state, State};
 use crate::sys::*;
 use nativescript_core::resolve::{
@@ -308,14 +308,31 @@ unsafe extern "C" fn native_cjs_keys(env: napi_env, _info: napi_callback_info) -
 /// `createRequire(fileOrUrl)`: `require` relative to that module.
 unsafe extern "C" fn native_create_require(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
-    let (a, ..) = cb_args::<1>(env, info);
+    let (a, ..) = cb_args::<2>(env, info);
     let spec = js.to_string(a[0]);
     let file = match app_url_to_path(&spec) {
         Some(path) => path,
         None if spec.starts_with("file:") => file_url_to_path(&spec),
         None => PathBuf::from(&spec),
     };
-    crate::modules::require_function(js, &require_dir(&file, &spec))
+    let pump = (js.type_of(a[1]) == 6).then(|| Pump {
+        deadline_seconds: js.get(a[1], "deadlineSeconds").ok().and_then(|v| js.f64_of(v).ok()).unwrap_or(60.0),
+        return_pending: js.get(a[1], "returnPending").is_ok_and(|v| js.bool_of(v)),
+    });
+    crate::modules::require_function_with(js, &require_dir(&file, &spec), pump)
+}
+
+/// The runner's built-in module, undefined when there's none.
+unsafe extern "C" fn native_builtin(env: napi_env, info: napi_callback_info) -> napi_value {
+    let js = Js(env);
+    let (a, ..) = cb_args::<1>(env, info);
+    crate::modules::builtin(js, &js.to_string(a[0])).unwrap_or_else(|| js.undefined())
+}
+
+/// `ns:module`'s primitives, from the runner.
+pub fn dev_host(st: &State) -> Load<napi_value> {
+    let js = st.js();
+    js.get(runner(st)?, "dev").map_err(|_| None)
 }
 
 /// Reports an error from a module graph as uncaught.
@@ -348,6 +365,7 @@ fn runner(st: &State) -> Load<napi_value> {
         ("cjsKeys", native_cjs_keys),
         ("createRequire", native_create_require),
         ("setBootComplete", native_set_boot_complete),
+        ("builtin", native_builtin),
     ] {
         js.set(natives, name, js.function(name, Some(cb), null_mut()));
     }
@@ -368,7 +386,7 @@ pub fn run_entry(st: &State, path: &Path) -> Load<()> {
 
 /// `require()` of an ES module: evaluates it now, draining jobs, unless it
 /// awaits something outside the graph.
-pub fn require(st: &State, path: &Path) -> Load<napi_value> {
+pub fn require(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> {
     let js = st.js();
     let runner = runner(st)?;
     let import = js.get(runner, "requireModule").map_err(|_| None)?;
@@ -378,6 +396,26 @@ pub fn require(st: &State, path: &Path) -> Load<napi_value> {
     let state_of = |r| js.get(r, "state").map(|s| js.to_string(s)).unwrap_or_default();
     if state_of(record) == "pending" {
         unsafe { js_execute_pending_jobs(js.0) };
+    }
+    if let (Some(pump), "pending") = (pump, state_of(record).as_str()) {
+        use nativescript_core::glib::{g_main_context_iteration, gpointer};
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(pump.deadline_seconds);
+        while state_of(record) == "pending" && std::time::Instant::now() < deadline {
+            if unsafe { g_main_context_iteration(st.main_context.context as gpointer, 0) } == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            unsafe { js_execute_pending_jobs(js.0) };
+        }
+        if state_of(record) == "pending" {
+            if pump.return_pending {
+                return js.get(record, "exports").map_err(|_| None);
+            }
+            return Err(Some(format!(
+                "createPumpingRequire: module graph '{}' did not settle within {} s",
+                path.display(),
+                pump.deadline_seconds
+            )));
+        }
     }
     match state_of(record).as_str() {
         "evaluated" => js.get(record, "exports").map_err(|_| None),
@@ -457,9 +495,7 @@ pub fn rewrite_dynamic_imports(source: &str) -> Option<String> {
 const RUNNER_JS: &str = r#"(function (natives) {
   'use strict';
   var load = natives.load, resolve = natives.resolve, fileUrl = natives.fileUrl, report = natives.report;
-  // `ns:` builtin modules and `node:module`
-  var builtins = new Map();
-  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key === 'node:module'; }
+  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key.slice(0, 5) === 'node:'; }
   // key -> { key, exports, promise, state, error, stack }; `stack` is the static
   // import chain a module was first reached through, which is how a cycle shows
   var registry = new Map();
@@ -510,8 +546,9 @@ const RUNNER_JS: &str = r#"(function (natives) {
   function instantiate(key, parentStack) {
     var loaded;
     if (isBuiltin(key)) {
-      if (!builtins.has(key)) throw new Error("Cannot find module '" + key + "'");
-      loaded = { kind: 'cjs', value: builtins.get(key) };
+      var builtin = natives.builtin(key);
+      if (builtin === undefined) throw new Error('No such built-in module: ' + key);
+      loaded = { kind: 'cjs', value: builtin };
     } else {
       loaded = load(key);
     }
@@ -578,30 +615,28 @@ const RUNNER_JS: &str = r#"(function (natives) {
     }
   }
 
-  function createRequire(file) { return natives.createRequire(String(file && file.href || file)); }
-
-  // dev host API for @nativescript/vite (policy stays in JS there)
-  builtins.set('ns:module', Object.freeze({
-    configureLoader: function (config) { natives.configure(JSON.stringify(config == null ? {} : config)); },
-    invalidateModules: function (urls) {
-      Array.from(urls || [], String).forEach(function (url) {
+  // ns:module's primitives (builtins.js validates and wraps them)
+  var dev = {
+    devConfigure: natives.configure,
+    devInvalidate: function (urls) {
+      urls.forEach(function (url) {
         var key = natives.keyOf(url);
         registry.delete(key);
         natives.forget(key);
       });
     },
-    getLoadedModuleUrls: function () {
+    devLoaded: function () {
       var keys = [];
       registry.forEach(function (_, key) { if (!isBuiltin(key)) keys.push(key); });
       natives.cjsKeys().forEach(function (key) { if (!registry.has(key)) keys.push(key); });
       return keys.map(fileUrl);
     },
-    createRequire: createRequire,
-    setDevBootComplete: function (done) { natives.setBootComplete(!!done); }
-  }));
-  builtins.set('node:module', Object.freeze({ createRequire: createRequire }));
+    devCreateRequire: natives.createRequire,
+    devSetBootComplete: function (done) { natives.setBootComplete(!!done); }
+  };
 
   return {
+    dev: dev,
     importer: function (key) { return function (spec) { return dynamicImport(spec, key); }; },
     runEntry: function (key) {
       var promise;

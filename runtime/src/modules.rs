@@ -1,7 +1,7 @@
 //! ES modules and CommonJS.
 
 use crate::state::{state, State};
-use crate::throw_error;
+use crate::{throw_error, throw_type_error};
 use nativescript_core::resolve::*;
 use std::collections::HashMap;
 
@@ -422,7 +422,7 @@ fn builtin<'s>(
     let name = path.to_string_lossy();
     match st.modules.borrow().builtin.get(name.as_ref()) {
         Some(o) => Ok(v8::Local::new(scope, o)),
-        None => Err(Some(format!("Cannot find module '{name}'"))),
+        None => Err(Some(format!("No such built-in module: {name}"))),
     }
 }
 
@@ -430,6 +430,41 @@ fn require_any<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     st: &State,
     path: &Path,
+) -> Load<v8::Local<'s, v8::Value>> {
+    require_with(scope, st, path, None)
+}
+
+/// `createPumpingRequire` options, validated in JS.
+#[derive(Clone, Copy)]
+pub struct Pump {
+    deadline_seconds: f64,
+    return_pending: bool,
+}
+
+/// Runs the loop until `promise` settles; false when the deadline passed first.
+fn pump_until_settled(scope: &mut v8::PinScope<'_, '_>, st: &State, promise: v8::Local<v8::Promise>, pump: Pump) -> bool {
+    use nativescript_core::glib::{g_main_context_iteration, gpointer};
+    let context = st.main_context.context as gpointer;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(pump.deadline_seconds);
+    loop {
+        scope.perform_microtask_checkpoint();
+        if promise.state() != v8::PromiseState::Pending {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        if unsafe { g_main_context_iteration(context, 0) } == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+fn require_with<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    st: &State,
+    path: &Path,
+    pump: Option<Pump>,
 ) -> Load<v8::Local<'s, v8::Value>> {
     if is_builtin(path) {
         return builtin(scope, st, path).map(Into::into);
@@ -440,10 +475,26 @@ fn require_any<'s>(
             let text = source(scope, path)?;
             v8::json::parse(scope, text).ok_or(None)
         }
-        // require(esm) works for modules without top-level await
+        // require(esm) works for modules without top-level await, unless the require pumps
         Format::Esm => {
             let (module, result) = evaluate(scope, st, path)?;
             if let Ok(p) = v8::Local::<v8::Promise>::try_from(result) {
+                if let (Some(pump), v8::PromiseState::Pending) = (pump, p.state()) {
+                    let context = scope.get_current_context();
+                    if context.get_microtask_queue().is_running_microtasks() {
+                        return Err(Some(format!(
+                            "createPumpingRequire cannot settle module graph '{}' from inside a microtask (after an await or inside a promise callback): the event loop cannot be pumped re-entrantly. Call it from a task context, or use import().",
+                            path.display()
+                        )));
+                    }
+                    if !pump_until_settled(scope, st, p, pump) && !pump.return_pending {
+                        return Err(Some(format!(
+                            "createPumpingRequire: module graph '{}' did not settle within {} s",
+                            path.display(),
+                            pump.deadline_seconds
+                        )));
+                    }
+                }
                 match p.state() {
                     v8::PromiseState::Rejected => {
                         p.mark_as_handled();
@@ -451,7 +502,7 @@ fn require_any<'s>(
                         scope.throw_exception(e);
                         return Err(None);
                     }
-                    v8::PromiseState::Pending => {
+                    v8::PromiseState::Pending if pump.is_none() => {
                         return Err(Some(format!(
                             "require() of {} which uses top-level await, use import()",
                             path.display()
@@ -466,17 +517,34 @@ fn require_any<'s>(
     }
 }
 
+/// A require's data: its folder, or `[folder, deadlineSeconds, returnPending]` when it pumps.
+fn require_data<'s>(scope: &mut v8::PinScope<'s, '_>, data: v8::Local<'s, v8::Value>) -> (PathBuf, Option<Pump>) {
+    let Ok(list) = v8::Local::<v8::Array>::try_from(data) else {
+        return (PathBuf::from(data.to_rust_string_lossy(scope)), None);
+    };
+    let item = |i| list.get_index(scope, i).unwrap();
+    let (dir, deadline, pending) = (item(0), item(1), item(2));
+    let pump = Pump {
+        deadline_seconds: deadline.number_value(scope).unwrap_or(60.0),
+        return_pending: pending.boolean_value(scope),
+    };
+    (PathBuf::from(dir.to_rust_string_lossy(scope)), Some(pump))
+}
+
 fn require_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let st = state(scope);
-    let base = PathBuf::from(args.data().to_rust_string_lossy(scope));
+    let (base, pump) = require_data(scope, args.data());
+    if !args.get(0).is_string() {
+        return throw_type_error(scope, "require() expects a string specifier");
+    }
     let spec = args.get(0).to_rust_string_lossy(scope);
     let outcome = resolve(&spec, &base, Kind::Require)
         .map_err(Some)
-        .and_then(|p| require_any(scope, &st, &p));
+        .and_then(|p| require_with(scope, &st, &p, pump));
     match outcome {
         Ok(v) => rv.set(v),
         Err(Some(e)) => throw_error(scope, &e),
@@ -489,7 +557,7 @@ fn require_resolve<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let base = PathBuf::from(args.data().to_rust_string_lossy(scope));
+    let (base, _) = require_data(scope, args.data());
     let spec = args.get(0).to_rust_string_lossy(scope);
     match resolve(&spec, &base, Kind::Require) {
         Ok(p) => rv.set(str(scope, &p.to_string_lossy()).into()),
@@ -502,7 +570,26 @@ pub fn require_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     dir: &Path,
 ) -> Option<v8::Local<'s, v8::Function>> {
-    let data = str(scope, &dir.to_string_lossy());
+    require_function_with(scope, dir, None)
+}
+
+fn require_function_with<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    dir: &Path,
+    pump: Option<Pump>,
+) -> Option<v8::Local<'s, v8::Function>> {
+    let dir = str(scope, &dir.to_string_lossy());
+    let data: v8::Local<v8::Value> = match pump {
+        None => dir.into(),
+        Some(p) => {
+            let items = [
+                dir.into(),
+                v8::Number::new(scope, p.deadline_seconds).into(),
+                v8::Boolean::new(scope, p.return_pending).into(),
+            ];
+            v8::Array::new_with_elements(scope, &items).into()
+        }
+    };
     let require = v8::Function::builder(require_callback)
         .data(data.into())
         .build(scope)?;
@@ -674,11 +761,26 @@ fn dev_loaded<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, mut rv: Rv<
     rv.set(v8::Array::new_with_elements(scope, &items).into());
 }
 
-/// createRequire(fileOrUrl): `require` relative to that module
+/// devCreateRequire(fileOrUrl, pump?): `require` relative to that module; `pump` is
+/// `{ deadlineSeconds, returnPending }` for createPumpingRequire
 fn dev_create_require<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
     let spec = args.get(0).to_rust_string_lossy(scope);
     let file = app_url_to_path(&spec).unwrap_or_else(|| module_key(&spec));
-    if let Some(f) = require_function(scope, &require_dir(&file, &spec)) {
+    let pump = match v8::Local::<v8::Object>::try_from(args.get(1)) {
+        Ok(o) => {
+            let mut field = |name: &str| {
+                let k = str(scope, name);
+                o.get(scope, k.into()).unwrap()
+            };
+            let (deadline, pending) = (field("deadlineSeconds"), field("returnPending"));
+            Some(Pump {
+                deadline_seconds: deadline.number_value(scope).unwrap_or(60.0),
+                return_pending: pending.boolean_value(scope),
+            })
+        }
+        Err(_) => None,
+    };
+    if let Some(f) = require_function_with(scope, &require_dir(&file, &spec), pump) {
         rv.set(f.into());
     }
 }
@@ -713,6 +815,6 @@ pub fn install_hmr<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, 
     set!("devInvalidate", dev_invalidate);
     set!("devLoaded", dev_loaded);
     set!("devCreateRequire", dev_create_require);
-    set!("devSetBuiltin", dev_set_builtin);
+    set!("setBuiltin", dev_set_builtin);
     set!("devSetBootComplete", dev_set_boot_complete);
 }

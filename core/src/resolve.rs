@@ -254,6 +254,8 @@ pub fn worker_script(spec: &str) -> PathBuf {
 struct Loader {
     /// import map entries, longest key first
     imports: Vec<(String, String)>,
+    /// (scope prefix, its entries), longest prefix first
+    scopes: Vec<(String, Vec<(String, String)>)>,
     /// URLs containing one of these are re-fetched on every import
     volatile: Vec<String>,
     strip_params: Vec<String>,
@@ -263,7 +265,8 @@ struct Loader {
 
 static LOADER: std::sync::RwLock<Option<Loader>> = std::sync::RwLock::new(None);
 
-/// `{ importMap: { imports }, volatilePatterns?, canonicalization? }`
+/// `{ importMap?: { imports?, scopes? }, volatilePatterns?, canonicalization? }`, validated by
+/// `ns:module`; each present section replaces its state, absent ones stay.
 pub fn configure_loader(config: &serde_json::Value) {
     let strings = |v: &serde_json::Value| -> Vec<String> {
         v.as_array()
@@ -274,38 +277,57 @@ pub fn configure_loader(config: &serde_json::Value) {
             })
             .unwrap_or_default()
     };
-    let mut imports: Vec<(String, String)> = config["importMap"]["imports"]
-        .as_object()
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
-    imports.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    let c = &config["canonicalization"];
-    *LOADER.write().unwrap() = Some(Loader {
-        imports,
-        volatile: strings(&config["volatilePatterns"]),
-        strip_params: strings(&c["stripParams"]),
-        for_prefixes: strings(&c["forPathPrefixes"]),
-        preserve_query: strings(&c["preserveQueryFor"]),
-    });
+    let entries = |v: &serde_json::Value| -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = v
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        list
+    };
+    let mut guard = LOADER.write().unwrap();
+    let loader = guard.get_or_insert_with(Loader::default);
+    if let Some(map) = config.get("importMap") {
+        loader.imports = entries(&map["imports"]);
+        let mut scopes: Vec<(String, Vec<(String, String)>)> = map["scopes"]
+            .as_object()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), entries(v))).collect())
+            .unwrap_or_default();
+        scopes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        loader.scopes = scopes;
+    }
+    if let Some(v) = config.get("volatilePatterns") {
+        loader.volatile = strings(v);
+    }
+    if let Some(c) = config.get("canonicalization") {
+        loader.strip_params = strings(&c["stripParams"]);
+        loader.for_prefixes = strings(&c["forPathPrefixes"]);
+        loader.preserve_query = strings(&c["preserveQueryFor"]);
+    }
 }
 
-/// Import map target of a bare specifier (exact key, or the longest `prefix/` key).
-fn import_map(spec: &str) -> Option<String> {
+fn map_lookup(entries: &[(String, String)], spec: &str) -> Option<String> {
+    entries.iter().find(|(key, _)| key == spec).or_else(|| {
+        entries.iter().find(|(key, _)| key.ends_with('/') && spec.starts_with(key.as_str()))
+    }).map(|(key, target)| if key == spec { target.clone() } else { format!("{target}{}", &spec[key.len()..]) })
+}
+
+/// Import map target of a bare specifier: the matching scopes, most specific first, then `imports`.
+fn import_map(spec: &str, base: &Path) -> Option<String> {
     let loader = LOADER.read().unwrap();
-    loader.as_ref()?.imports.iter().find_map(|(key, target)| {
-        if key == spec {
-            Some(target.clone())
-        } else if key.ends_with('/') {
-            spec.strip_prefix(key.as_str())
-                .map(|rest| format!("{target}{rest}"))
-        } else {
-            None
-        }
-    })
+    let loader = loader.as_ref()?;
+    // `base` is the importer's folder
+    let referrer = format!("{}/", base.to_string_lossy().trim_end_matches('/'));
+    loader
+        .scopes
+        .iter()
+        .filter(|(prefix, _)| referrer.starts_with(prefix.as_str()))
+        .find_map(|(_, entries)| map_lookup(entries, spec))
+        .or_else(|| map_lookup(&loader.imports, spec))
 }
 
 /// Whether `url` must be fetched and evaluated again on every import.
@@ -359,10 +381,13 @@ fn normalize_query(query: &str, strip: &[String]) -> Option<String> {
 /// Imported by every `@nativescript/vite` chunk that uses `require`, so it loads in release.
 pub const NODE_MODULE: &str = "node:module";
 
-/// Builtin modules (`ns:module`, `node:module`), resolved by the engine.
+/// The dev host API, which only loads where remote modules may.
+pub const NS_MODULE: &str = "ns:module";
+
+/// `ns:` and `node:` specifiers, resolved by the engine before any file lookup.
 pub fn is_builtin(path: &Path) -> bool {
     let path = path.to_string_lossy();
-    path.starts_with("ns:") || path == NODE_MODULE
+    path.starts_with("ns:") || path.starts_with("node:")
 }
 
 pub fn app_url_to_path(url: &str) -> Option<PathBuf> {
@@ -422,11 +447,11 @@ pub fn resolve(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, String> {
 }
 
 fn resolve_uncanonical(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, String> {
-    if spec == NODE_MODULE {
+    if spec == NS_MODULE || spec.starts_with("http://") || spec.starts_with("https://") {
+        check_remote(spec)?;
         return Ok(PathBuf::from(spec));
     }
-    if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("ns:") {
-        check_remote(spec)?;
+    if is_builtin(Path::new(spec)) {
         return Ok(PathBuf::from(spec));
     }
     // native libraries bundled with the app, in lib/ next to the executable
@@ -459,7 +484,7 @@ fn resolve_uncanonical(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, S
         || spec.starts_with("~/")
         || spec.starts_with("file:"));
     if bare {
-        if let Some(target) = import_map(spec) {
+        if let Some(target) = import_map(spec, base) {
             return resolve_uncanonical(&target, base, kind);
         }
     }
@@ -709,7 +734,7 @@ mod node_module {
         let path = resolve(NODE_MODULE, Path::new("/"), Kind::Import).unwrap();
         assert_eq!(path, PathBuf::from(NODE_MODULE));
         assert!(is_builtin(&path));
-        assert!(!is_builtin(Path::new("node:fs")));
+        assert!(is_builtin(Path::new("node:fs")) && !is_builtin(Path::new("nodes:x")));
     }
 
     #[test]

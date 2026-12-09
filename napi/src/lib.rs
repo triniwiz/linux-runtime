@@ -24,6 +24,8 @@ pub mod state;
 pub mod structs;
 pub mod subtle;
 pub mod sys;
+#[cfg(feature = "engine")]
+mod text;
 
 pub use nativescript_metadata::{MetaFile, MetaSet};
 
@@ -55,7 +57,7 @@ use state::State;
 use std::path::Path;
 use std::sync::Arc;
 
-const PRELUDES: [(&str, &str); 4] = [
+const PRELUDES: [(&str, &str); 5] = [
     ("nativescript:tslib", include_str!("../../core/js/tslib.js")),
     (
         "nativescript:prelude",
@@ -66,6 +68,7 @@ const PRELUDES: [(&str, &str); 4] = [
         "nativescript:gobject",
         include_str!("../../core/js/gobject.js"),
     ),
+    ("nativescript:builtins", include_str!("../../core/js/builtins.js")),
 ];
 
 /// Engine features some shims lack.
@@ -124,6 +127,7 @@ impl Runtime {
             modules::require_function(js, Path::new("")),
         );
         globals::install(st)?;
+        text::install(js);
         let argv: Vec<String> = std::env::args().collect();
         let natives = natives::create(js, &argv, engine);
         for (name, code) in PRELUDES {
