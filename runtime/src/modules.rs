@@ -198,14 +198,19 @@ pub fn evaluate<'s>(
     st: &State,
     path: &Path,
 ) -> Load<(v8::Local<'s, v8::Module>, v8::Local<'s, v8::Value>)> {
+    let module = instantiate(scope, st, path)?;
+    let result = module.evaluate(scope).ok_or(None)?;
+    Ok((module, result))
+}
+
+fn instantiate<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State, path: &Path) -> Load<v8::Local<'s, v8::Module>> {
     let module = load(scope, st, path)?;
     if module.get_status() == v8::ModuleStatus::Uninstantiated {
         module
             .instantiate_module(scope, resolve_callback)
             .ok_or(None)?;
     }
-    let result = module.evaluate(scope).ok_or(None)?;
-    Ok((module, result))
+    Ok(module)
 }
 
 /// Runs `path` as the main ES module.
@@ -460,6 +465,13 @@ fn pump_until_settled(scope: &mut v8::PinScope<'_, '_>, st: &State, promise: v8:
     }
 }
 
+fn tla_refusal(path: &Path) -> String {
+    format!(
+        "require() cannot load ES module '{}': the module graph contains top-level await. Use import() or createPumpingRequire from ns:module instead.",
+        path.display()
+    )
+}
+
 fn require_with<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     st: &State,
@@ -475,19 +487,31 @@ fn require_with<'s>(
             let text = source(scope, path)?;
             v8::json::parse(scope, text).ok_or(None)
         }
-        // require(esm) works for modules without top-level await, unless the require pumps
+        // require(esm) refuses a graph with top-level await before evaluating it, unless the require pumps
         Format::Esm => {
-            let (module, result) = evaluate(scope, st, path)?;
-            if let Ok(p) = v8::Local::<v8::Promise>::try_from(result) {
-                if let (Some(pump), v8::PromiseState::Pending) = (pump, p.state()) {
-                    let context = scope.get_current_context();
-                    if context.get_microtask_queue().is_running_microtasks() {
+            let module = instantiate(scope, st, path)?;
+            let unevaluated = matches!(
+                module.get_status(),
+                v8::ModuleStatus::Instantiated | v8::ModuleStatus::Instantiating
+            );
+            if unevaluated && module.is_graph_async() {
+                match pump {
+                    None => return Err(Some(tla_refusal(path))),
+                    Some(_) if scope.get_current_context().get_microtask_queue().is_running_microtasks() => {
                         return Err(Some(format!(
                             "createPumpingRequire cannot settle module graph '{}' from inside a microtask (after an await or inside a promise callback): the event loop cannot be pumped re-entrantly. Call it from a task context, or use import().",
                             path.display()
                         )));
                     }
+                    Some(_) => {}
+                }
+            }
+            let result = module.evaluate(scope).ok_or(None)?;
+            if let Ok(p) = v8::Local::<v8::Promise>::try_from(result) {
+                if let (Some(pump), v8::PromiseState::Pending) = (pump, p.state()) {
                     if !pump_until_settled(scope, st, p, pump) && !pump.return_pending {
+                        // a later import() must not find the half-evaluated module
+                        invalidate(st, path);
                         return Err(Some(format!(
                             "createPumpingRequire: module graph '{}' did not settle within {} s",
                             path.display(),
@@ -502,12 +526,8 @@ fn require_with<'s>(
                         scope.throw_exception(e);
                         return Err(None);
                     }
-                    v8::PromiseState::Pending if pump.is_none() => {
-                        return Err(Some(format!(
-                            "require() of {} which uses top-level await, use import()",
-                            path.display()
-                        )))
-                    }
+                    // already evaluating through import()
+                    v8::PromiseState::Pending if pump.is_none() => return Err(Some(tla_refusal(path))),
                     _ => {}
                 }
             }
