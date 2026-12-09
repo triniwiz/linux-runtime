@@ -226,10 +226,11 @@ mod glib_loop {
         timer: Handle,
         /// fd -> uv poll handle and the uv events it watches
         polls: HashMap<c_int, (Handle, c_int)>,
-        /// GLib's poll set for this iteration, revents filled from the uv polls
+        /// GLib's poll set, mirrored into `polls`
         fds: Vec<GPollFd>,
         n_fds: usize,
         max_priority: c_int,
+        woken: bool,
         resource: napi_ref,
         async_context: *mut c_void,
     }
@@ -250,11 +251,24 @@ mod glib_loop {
         libc::free(h);
     }
 
+    unsafe fn as_callback(p: &Pump, f: impl FnOnce()) {
+        let js = Js(p.env);
+        let mut scope = null_mut();
+        napi_open_handle_scope(p.env, &mut scope);
+        let resource = js.deref(p.resource);
+        let mut callback_scope = null_mut();
+        napi_open_callback_scope(p.env, resource, p.async_context, &mut callback_scope);
+        f();
+        napi_close_callback_scope(p.env, callback_scope);
+        napi_close_handle_scope(p.env, scope);
+    }
+
     /// Asks GLib what to wait for and mirrors it into uv polls and the timer.
+    // Finishes the iteration before uv polls: a Wayland roundtrip from JS would block on GDK's prepared read.
     unsafe extern "C" fn prepare(h: Handle) {
         let p = &mut **(h as *mut *mut Pump);
         let Some(uv) = uv() else { return };
-        let ready = g_main_context_prepare(p.context, &mut p.max_priority) != 0;
+        let mut ready = g_main_context_prepare(p.context, &mut p.max_priority) != 0;
         let mut timeout: c_int = -1;
         loop {
             let n = g_main_context_query(
@@ -270,9 +284,16 @@ mod glib_loop {
             }
             p.fds.resize(n, GPollFd { fd: -1, events: 0, revents: 0 });
         }
-        let mut wanted: HashMap<c_int, c_int> = HashMap::new();
         for f in &mut p.fds[..p.n_fds] {
             f.revents = 0;
+        }
+        if g_main_context_check(p.context, p.max_priority, p.fds.as_mut_ptr(), p.n_fds as c_int) != 0 {
+            let context = p.context;
+            as_callback(p, || g_main_context_dispatch(context));
+            ready = true;
+        }
+        let mut wanted: HashMap<c_int, c_int> = HashMap::new();
+        for f in &p.fds[..p.n_fds] {
             let mut events = 0;
             if f.events & (G_IO_IN | G_IO_PRI | G_IO_HUP | G_IO_ERR) != 0 {
                 events |= UV_READABLE;
@@ -311,42 +332,27 @@ mod glib_loop {
         }
     }
 
-    unsafe extern "C" fn woken(_: Handle) {}
-
-    unsafe extern "C" fn polled(h: Handle, status: c_int, events: c_int) {
-        let p = &mut **(h as *mut *mut Pump);
-        let Some((&fd, _)) = p.polls.iter().find(|(_, (poll, _))| *poll == h) else {
-            return;
-        };
-        for f in p.fds[..p.n_fds].iter_mut().filter(|f| f.fd == fd) {
-            if status < 0 {
-                f.revents |= G_IO_ERR;
-            }
-            if events & UV_READABLE != 0 {
-                f.revents |= f.events & (G_IO_IN | G_IO_PRI | G_IO_HUP | G_IO_ERR);
-            }
-            if events & UV_WRITABLE != 0 {
-                f.revents |= f.events & G_IO_OUT;
-            }
-        }
+    unsafe extern "C" fn woken(h: Handle) {
+        (**(h as *mut *mut Pump)).woken = true;
     }
 
-    /// After uv's poll phase: dispatch what GLib finds ready, as a host callback (microtasks
-    /// and process.nextTick run after it).
+    unsafe extern "C" fn polled(h: Handle, _status: c_int, _events: c_int) {
+        (**(h as *mut *mut Pump)).woken = true;
+    }
+
     unsafe extern "C" fn check(h: Handle) {
         let p = &mut **(h as *mut *mut Pump);
-        if g_main_context_check(p.context, p.max_priority, p.fds.as_mut_ptr(), p.n_fds as c_int) == 0 {
+        if !std::mem::take(&mut p.woken) {
             return;
         }
-        let js = Js(p.env);
-        let mut scope = null_mut();
-        napi_open_handle_scope(p.env, &mut scope);
-        let resource = js.deref(p.resource);
-        let mut callback_scope = null_mut();
-        napi_open_callback_scope(p.env, resource, p.async_context, &mut callback_scope);
-        g_main_context_dispatch(p.context);
-        napi_close_callback_scope(p.env, callback_scope);
-        napi_close_handle_scope(p.env, scope);
+        let context = p.context;
+        as_callback(p, || {
+            for _ in 0..64 {
+                if g_main_context_iteration(context, 0) == 0 {
+                    break;
+                }
+            }
+        });
     }
 
     /// `runGLib()`: drives this thread's GLib main context from the host's event loop and keeps
@@ -377,6 +383,7 @@ mod glib_loop {
             fds: vec![GPollFd { fd: -1, events: 0, revents: 0 }; 16],
             n_fds: 0,
             max_priority: 0,
+            woken: false,
             resource: js.reference(resource, 1),
             async_context,
         }));
