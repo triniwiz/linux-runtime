@@ -60,11 +60,16 @@ eq(errorOf(() => require(1)), 'TypeError: require() expects a string specifier',
 // a timer callback is a task: the loop can be pumped there, not after an await
 await new Promise((resolve, reject) => setTimeout(() => {
   try {
-    eq(errorOf(() => require('./esm-fixtures/tla.mjs')).includes('top-level await'), true, 'plain require refuses top-level await');
+    eq(errorOf(() => require('./esm-fixtures/tla.mjs')).includes('the module graph contains top-level await'), true, 'plain require refuses top-level await');
+    eq(errorOf(() => require('./esm-fixtures/tla-graph.mjs')).includes("cannot load ES module '"), true, 'refuses a graph whose dependency awaits');
+    eq([globalThis.__tlaGraphRuns, globalThis.__tlaCountedRuns], [undefined, undefined], 'the refused graph was not evaluated');
     const pumping = nsModule.createPumpingRequire(import.meta.url);
     eq(pumping('./esm-fixtures/tla.mjs').value, 'settled', 'pumping require settles top-level await');
     const quick = nsModule.createPumpingRequire(import.meta.url, { deadlineSeconds: 0.05 });
     eq(errorOf(() => quick('./esm-fixtures/tla-never.mjs')).includes('did not settle within 0.05 s'), true, 'deadline throws');
+    errorOf(() => quick('./esm-fixtures/tla-stall.mjs'));
+    errorOf(() => quick('./esm-fixtures/tla-stall.mjs'));
+    eq(globalThis.__tlaStallRuns, 2, 'a timed-out module is evicted, so the next require evaluates it afresh');
     const pending = nsModule.createPumpingRequire(import.meta.url, { deadlineSeconds: 0.05, onTimeout: 'return-pending' });
     eq(typeof pending('./esm-fixtures/tla-never.mjs'), 'object', 'return-pending hands back the namespace');
     resolve();
@@ -72,6 +77,12 @@ await new Promise((resolve, reject) => setTimeout(() => {
     reject(e);
   }
 }, 0));
+
+eq((await import('./esm-fixtures/tla-graph.mjs')).value, 1, 'a refused graph still loads through import()');
+eq([globalThis.__tlaGraphRuns, globalThis.__tlaCountedRuns], [1, 1], 'and evaluates once');
+// a synchronous graph needs no pumping, so it loads from a microtask too
+eq(nsModule.createPumpingRequire(import.meta.url)('./esm-fixtures/sync-graph.mjs').value, 2, 'pumping require of a sync graph after an await');
+eq(require('./esm-fixtures/sync-graph.mjs').value, 2, 'plain require of a sync graph after an await');
 
 // only the V8 runtime can tell it's inside a microtask
 if (process.versions.v8) {

@@ -1,10 +1,11 @@
 //! ES modules for engines whose Node-API shim exposes no module loader (all of
 //! them). As in the Windows runtime, each module is transformed with oxc's
-//! `ModuleRunnerTransform` (Vite's ssrTransform) into an async function whose
+//! `ModuleRunnerTransform` (Vite's ssrTransform) into a function whose
 //! imports, exports, `import.meta` and `import()` go through a JS module runner
 //! (`RUNNER`) keeping the registry. Exports are getters hoisted above the
-//! imports, so live bindings hold through cycles; top-level await works since
-//! every body is async.
+//! imports, so live bindings hold through cycles. A module with top-level await
+//! becomes an async function; any other a generator yielding at each import, so
+//! a synchronous graph evaluates without a microtask turn.
 //!
 //! Resolution is the shared Node style resolver; HTTP modules are fetched (release builds:
 //! see `resolve::check_remote`), `ns:module` is the dev host API, and `import()` in CommonJS
@@ -25,8 +26,12 @@ use std::sync::mpsc::{channel, TryRecvError};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
+const WRAPPER_HEAD: &str = "(async function (";
+/// Modules without top-level await are generators yielding at each import, so the runner
+/// evaluates a graph whose imports are ready synchronously, with no microtask turn
+const SYNC_WRAPPER_HEAD: &str = "(function* (";
 /// The runner's module body parameters, in the order `RUNNER` passes them.
-const WRAPPER_HEAD: &str = "(async function (__vite_ssr_exports__, __vite_ssr_import_meta__, \
+const WRAPPER_PARAMS: &str = "__vite_ssr_exports__, __vite_ssr_import_meta__, \
 __vite_ssr_import__, __vite_ssr_dynamic_import__, __vite_ssr_exportAll__, __vite_ssr_exportName__) \
 {\"use strict\";";
 const WRAPPER_TAIL: &str = "\n})";
@@ -34,6 +39,56 @@ const WRAPPER_TAIL: &str = "\n})";
 pub struct Transformed {
     pub code: String,
     pub deps: Vec<String>,
+    /// the module body uses top-level await
+    pub tla: bool,
+}
+
+/// `await __vite_ssr_import__(…)` → `yield __vite_ssr_import__(…)`
+fn yield_imports<'a>(allocator: &'a oxc::allocator::Allocator, program: &mut oxc::ast::ast::Program<'a>) {
+    use oxc::allocator::TakeIn;
+    use oxc::ast::ast::*;
+    use oxc::ast::builder::AstBuilder;
+    use oxc::ast_visit::{walk_mut, VisitMut};
+    struct Yields<'a>(AstBuilder<'a>, &'a oxc::allocator::Allocator);
+    impl<'a> VisitMut<'a> for Yields<'a> {
+        fn visit_expression(&mut self, it: &mut Expression<'a>) {
+            walk_mut::walk_expression(self, it);
+            let Expression::AwaitExpression(a) = it else { return };
+            let Expression::CallExpression(call) = &a.argument else { return };
+            if !matches!(&call.callee, Expression::Identifier(id) if id.name == "__vite_ssr_import__") {
+                return;
+            }
+            let span = a.span;
+            let argument = a.argument.take_in(&self.1);
+            *it = Expression::new_yield_expression(span, false, Some(argument), &self.0);
+        }
+    }
+    Yields(AstBuilder::new(allocator), allocator).visit_program(program);
+}
+
+fn has_top_level_await(program: &oxc::ast::ast::Program) -> bool {
+    use oxc::ast::ast::*;
+    use oxc::ast_visit::{walk, Visit};
+    use oxc::syntax::scope::ScopeFlags;
+    struct Finder(bool);
+    impl<'a> Visit<'a> for Finder {
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+            self.0 |= it.r#await;
+            walk::walk_for_of_statement(self, it);
+        }
+        fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+            self.0 |= it.kind == VariableDeclarationKind::AwaitUsing;
+            walk::walk_variable_declaration(self, it);
+        }
+    }
+    let mut finder = Finder(false);
+    finder.visit_program(program);
+    finder.0
 }
 
 fn line_col(source: &str, offset: usize) -> (usize, usize) {
@@ -66,15 +121,20 @@ pub fn transform(source: &str, key: &str) -> Result<Transformed, String> {
         });
     }
     let mut program = parsed.program;
+    let tla = has_top_level_await(&program);
     let scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
     let (deps, _dynamic) =
         ModuleRunnerTransform::new().transform(&allocator, &mut program, scoping);
+    if !tla {
+        yield_imports(&allocator, &mut program);
+    }
     let body = Codegen::new().build(&program).code;
     let mut deps: Vec<String> = deps.into_iter().collect();
     deps.sort();
     Ok(Transformed {
-        code: format!("{WRAPPER_HEAD}{body}{WRAPPER_TAIL}"),
+        code: format!("{}{WRAPPER_PARAMS}{body}{WRAPPER_TAIL}", if tla { WRAPPER_HEAD } else { SYNC_WRAPPER_HEAD }),
         deps,
+        tla,
     })
 }
 
@@ -129,6 +189,8 @@ fn load(st: &State, key: &str) -> Load<napi_value> {
             let deps: Vec<napi_value> = t.deps.iter().map(|d| js.string(d)).collect();
             js.set(out, "fn", function);
             js.set(out, "deps", js.array(&deps));
+            js.set(out, "tla", js.boolean(t.tla));
+            js.set(out, "generator", js.boolean(!t.tla));
             "esm"
         }
         Format::CommonJs => {
@@ -256,6 +318,12 @@ unsafe extern "C" fn native_key_of(env: napi_env, info: napi_callback_info) -> n
     }
 }
 
+unsafe extern "C" fn native_is_esm(env: napi_env, info: napi_callback_info) -> napi_value {
+    let js = Js(env);
+    let (a, ..) = cb_args::<1>(env, info);
+    js.boolean(matches!(format_of(Path::new(&js.to_string(a[0]))), Format::Esm))
+}
+
 unsafe extern "C" fn native_is_volatile(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
     let (a, ..) = cb_args::<1>(env, info);
@@ -360,6 +428,7 @@ fn runner(st: &State) -> Load<napi_value> {
         ("report", native_report),
         ("keyOf", native_key_of),
         ("isVolatile", native_is_volatile),
+        ("isEsm", native_is_esm),
         ("configure", native_configure),
         ("forget", native_forget),
         ("cjsKeys", native_cjs_keys),
@@ -390,9 +459,13 @@ pub fn require(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> 
     let js = st.js();
     let runner = runner(st)?;
     let import = js.get(runner, "requireModule").map_err(|_| None)?;
+    let key = js.string(&path.to_string_lossy());
     let record = js
-        .call(import, runner, &[js.string(&path.to_string_lossy())])
+        .call(import, runner, &[key, js.boolean(pump.is_none())])
         .map_err(|_| None)?;
+    if js.type_of(record) == NULL {
+        return Err(Some(tla_refusal(path)));
+    }
     let state_of = |r| js.get(r, "state").map(|s| js.to_string(s)).unwrap_or_default();
     if state_of(record) == "pending" {
         unsafe { js_execute_pending_jobs(js.0) };
@@ -410,6 +483,9 @@ pub fn require(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> 
             if pump.return_pending {
                 return js.get(record, "exports").map_err(|_| None);
             }
+            // a later import() must not find the half-evaluated module
+            let evict = js.get(runner, "evict").map_err(|_| None)?;
+            js.call(evict, runner, &[key]).map_err(|_| None)?;
             return Err(Some(format!(
                 "createPumpingRequire: module graph '{}' did not settle within {} s",
                 path.display(),
@@ -424,11 +500,16 @@ pub fn require(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> 
             unsafe { napi_throw(js.0, e) };
             Err(None)
         }
-        _ => Err(Some(format!(
-            "require() of {} which uses top-level await, use import()",
-            path.display()
-        ))),
+        // already evaluating through import()
+        _ => Err(Some(tla_refusal(path))),
     }
+}
+
+fn tla_refusal(path: &Path) -> String {
+    format!(
+        "require() cannot load ES module '{}': the module graph contains top-level await. Use import() or createPumpingRequire from ns:module instead.",
+        path.display()
+    )
 }
 
 /// `import(spec)` for code in the CommonJS module `path`.
@@ -499,6 +580,8 @@ const RUNNER_JS: &str = r#"(function (natives) {
   // key -> { key, exports, promise, state, error, stack }; `stack` is the static
   // import chain a module was first reached through, which is how a cycle shows
   var registry = new Map();
+  // ES modules loaded by a require()'s graph walk, not yet evaluated
+  var preloaded = new Map();
 
   function namespace() {
     var ns = Object.create(null);
@@ -534,12 +617,29 @@ const RUNNER_JS: &str = r#"(function (natives) {
       record.state = 'evaluated';
       return record.exports;
     }, function (e) {
-      record.state = 'failed';
-      record.error = e;
+      fail(record, e);
       throw e;
     });
     // rejections surface through importers / the entry, not as unhandled
     record.promise.then(null, function () {});
+  }
+
+  function fail(record, e) {
+    record.state = 'failed';
+    record.error = e;
+  }
+
+  // Runs a generator body until it finishes (undefined) or yields an import still evaluating (a promise).
+  function drive(body, value, threw) {
+    for (;;) {
+      var step = threw ? body.throw(value) : body.next(value);
+      if (step.done) return undefined;
+      value = step.value;
+      threw = false;
+      if (value && typeof value.then === 'function') {
+        return value.then(function (v) { return drive(body, v, false); }, function (e) { return drive(body, e, true); });
+      }
+    }
   }
 
   // Loads and starts evaluating `key`. A load failure throws and registers nothing.
@@ -549,6 +649,9 @@ const RUNNER_JS: &str = r#"(function (natives) {
       var builtin = natives.builtin(key);
       if (builtin === undefined) throw new Error('No such built-in module: ' + key);
       loaded = { kind: 'cjs', value: builtin };
+    } else if (preloaded.has(key)) {
+      loaded = preloaded.get(key);
+      preloaded.delete(key);
     } else {
       loaded = load(key);
     }
@@ -580,10 +683,19 @@ const RUNNER_JS: &str = r#"(function (natives) {
         function (source) { exportAll(exports, source); },
         function (name, getter) { defineExport(exports, name, getter); }
       );
+      if (loaded.generator) body = drive(body, undefined, false);
     } catch (e) {
-      body = Promise.reject(e);
+      fail(record, e);
+      record.promise = Promise.reject(e);
+      record.promise.then(null, function () {});
+      return record;
     }
-    settle(record, body);
+    if (body === undefined) {
+      record.state = 'evaluated';
+      record.promise = Promise.resolve(exports);
+    } else {
+      settle(record, body);
+    }
     return record;
   }
 
@@ -591,17 +703,31 @@ const RUNNER_JS: &str = r#"(function (natives) {
   function importFrom(spec, importer) {
     var key = resolve(spec, importer.key);
     var record = registry.get(key);
-    if (record) {
-      if (record.state === 'failed') return Promise.reject(record.error);
-      // in a cycle, take the partial exports: their getters fill in once the body runs
-      if (record.state === 'evaluated' || importer.stack.indexOf(key) >= 0) return record.exports;
-      return record.promise;
+    if (!record) record = instantiate(key, importer.stack);
+    if (record.state === 'failed') throw record.error;
+    // in a cycle, take the partial exports: their getters fill in once the body runs
+    if (record.state === 'evaluated' || importer.stack.indexOf(key) >= 0) return record.exports;
+    return record.promise;
+  }
+
+  // Whether evaluating `key` would reach top-level await, loading (not evaluating) its ES modules
+  function graphIsAsync(key) {
+    var seen = new Set();
+    function visit(key) {
+      if (seen.has(key) || registry.has(key) || isBuiltin(key) || !natives.isEsm(key)) return false;
+      seen.add(key);
+      var loaded = preloaded.get(key);
+      if (!loaded) {
+        loaded = load(key);
+        preloaded.set(key, loaded);
+      }
+      if (loaded.tla) return true;
+      for (var i = 0; i < loaded.deps.length; i++) {
+        if (visit(resolve(loaded.deps[i], key))) return true;
+      }
+      return false;
     }
-    try {
-      return instantiate(key, importer.stack).promise;
-    } catch (e) {
-      return Promise.reject(e);
-    }
+    return visit(key);
   }
 
   // `import()`: the namespace once the graph (with any top-level await) has evaluated
@@ -622,6 +748,7 @@ const RUNNER_JS: &str = r#"(function (natives) {
       urls.forEach(function (url) {
         var key = natives.keyOf(url);
         registry.delete(key);
+        preloaded.delete(key);
         natives.forget(key);
       });
     },
@@ -647,8 +774,15 @@ const RUNNER_JS: &str = r#"(function (natives) {
       }
       return promise.then(null, function (e) { report(e); });
     },
-    requireModule: function (key) {
-      return registry.get(key) || instantiate(key, []);
+    // null: the graph has top-level await and `refuseAsync` is set
+    requireModule: function (key, refuseAsync) {
+      var record = registry.get(key);
+      if (record) return record;
+      if (refuseAsync && graphIsAsync(key)) return null;
+      return instantiate(key, []);
+    },
+    evict: function (key) {
+      registry.delete(key);
     },
     importModule: dynamicImport
   };
@@ -657,6 +791,19 @@ const RUNNER_JS: &str = r#"(function (natives) {
 #[cfg(test)]
 mod tests {
     use super::{rewrite_dynamic_imports, transform};
+
+    #[test]
+    fn top_level_await_keeps_the_async_wrapper() {
+        let out = transform("import './dep.mjs';\nawait 0;", "/a.mjs").unwrap();
+        assert!(out.tla && out.code.starts_with("(async function ("), "{}", out.code);
+        for src in ["for await (const x of []) {}", "await using x = null;"] {
+            assert!(transform(src, "/a.mjs").unwrap().tla, "{src}");
+        }
+        for src in ["async function f() { await 0; }", "const f = async () => { await 0; };", "class A { async m() { await 0; } }"] {
+            let out = transform(src, "/a.mjs").unwrap();
+            assert!(!out.tla && out.code.starts_with("(function* ("), "{src}");
+        }
+    }
 
     #[test]
     fn commonjs_import_calls_are_renamed_in_place() {
@@ -680,7 +827,8 @@ mod tests {
         .unwrap();
         assert_eq!(out.deps, vec!["./dep.mjs".to_string(), "./star.mjs".to_string()]);
         let getter = out.code.find("Object.defineProperty(__vite_ssr_exports__, \"n\"").unwrap();
-        let import = out.code.find("await __vite_ssr_import__(\"./dep.mjs\"").unwrap();
+        let import = out.code.find("yield __vite_ssr_import__(\"./dep.mjs\"").unwrap();
+        assert!(out.code.starts_with("(function* ("), "no top-level await: a generator");
         assert!(getter < import, "{}", out.code);
     }
 
