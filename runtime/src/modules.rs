@@ -23,8 +23,8 @@ pub struct ModuleMap {
     synthetic_exports: HashMap<i32, Vec<(String, v8::Global<v8::Value>)>>,
     /// CommonJS `module` objects
     cjs: HashMap<PathBuf, v8::Global<v8::Object>>,
-    /// `ns:module` (dev host API for tooling)
-    builtin: Option<v8::Global<v8::Object>>,
+    /// `ns:module`, `node:module`
+    builtin: HashMap<String, v8::Global<v8::Object>>,
 }
 
 fn str<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::String> {
@@ -413,16 +413,16 @@ pub fn require_cjs<'s>(
     Ok(module.get(scope, key.into()).unwrap())
 }
 
-/// Builtin module object (`ns:module`).
+/// Builtin module object (`ns:module`, `node:module`).
 fn builtin<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     st: &State,
     path: &Path,
 ) -> Load<v8::Local<'s, v8::Object>> {
-    let map = st.modules.borrow();
-    match (path.to_string_lossy().as_ref(), map.builtin.as_ref()) {
-        ("ns:module", Some(o)) => Ok(v8::Local::new(scope, o)),
-        (name, _) => Err(Some(format!("Cannot find module '{name}'"))),
+    let name = path.to_string_lossy();
+    match st.modules.borrow().builtin.get(name.as_ref()) {
+        Some(o) => Ok(v8::Local::new(scope, o)),
+        None => Err(Some(format!("Cannot find module '{name}'"))),
     }
 }
 
@@ -676,8 +676,9 @@ fn dev_loaded<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, mut rv: Rv<
 
 /// createRequire(fileOrUrl): `require` relative to that module
 fn dev_create_require<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
-    let file = module_key(&args.get(0).to_rust_string_lossy(scope));
-    if let Some(f) = require_function(scope, &dir_of(&file)) {
+    let spec = args.get(0).to_rust_string_lossy(scope);
+    let file = app_url_to_path(&spec).unwrap_or_else(|| module_key(&spec));
+    if let Some(f) = require_function(scope, &require_dir(&file, &spec)) {
         rv.set(f.into());
     }
 }
@@ -687,8 +688,10 @@ fn dev_set_boot_complete<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _
 }
 
 fn dev_set_builtin<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {
-    if let Ok(o) = v8::Local::<v8::Object>::try_from(args.get(0)) {
-        state(scope).modules.borrow_mut().builtin = Some(v8::Global::new(scope, o));
+    let name = args.get(0).to_rust_string_lossy(scope);
+    if let Ok(o) = v8::Local::<v8::Object>::try_from(args.get(1)) {
+        let o = v8::Global::new(scope, o);
+        state(scope).modules.borrow_mut().builtin.insert(name, o);
     }
 }
 
