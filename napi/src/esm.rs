@@ -15,8 +15,8 @@ use crate::modules::{load_addon, require_cjs, Load, CJS_IMPORT};
 use crate::state::{current, state, State};
 use crate::sys::*;
 use nativescript_core::resolve::{
-    check_remote, configure_loader, dir_of, file_url_to_path, format_of, is_url, is_volatile,
-    path_to_file_url, read_source, resolve, Format, Kind,
+    app_url_to_path, check_remote, configure_loader, dir_of, file_url_to_path, format_of, is_url,
+    is_volatile, path_to_file_url, read_source, require_dir, resolve, Format, Kind,
 };
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -309,12 +309,13 @@ unsafe extern "C" fn native_cjs_keys(env: napi_env, _info: napi_callback_info) -
 unsafe extern "C" fn native_create_require(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
     let (a, ..) = cb_args::<1>(env, info);
-    let file = js.to_string(a[0]);
-    let file = match file.starts_with("file:") {
-        true => file_url_to_path(&file),
-        false => PathBuf::from(file),
+    let spec = js.to_string(a[0]);
+    let file = match app_url_to_path(&spec) {
+        Some(path) => path,
+        None if spec.starts_with("file:") => file_url_to_path(&spec),
+        None => PathBuf::from(&spec),
     };
-    crate::modules::require_function(js, &dir_of(&file))
+    crate::modules::require_function(js, &require_dir(&file, &spec))
 }
 
 /// Reports an error from a module graph as uncaught.
@@ -456,8 +457,9 @@ pub fn rewrite_dynamic_imports(source: &str) -> Option<String> {
 const RUNNER_JS: &str = r#"(function (natives) {
   'use strict';
   var load = natives.load, resolve = natives.resolve, fileUrl = natives.fileUrl, report = natives.report;
-  // `ns:` builtin modules
+  // `ns:` builtin modules and `node:module`
   var builtins = new Map();
+  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key === 'node:module'; }
   // key -> { key, exports, promise, state, error, stack }; `stack` is the static
   // import chain a module was first reached through, which is how a cycle shows
   var registry = new Map();
@@ -507,7 +509,7 @@ const RUNNER_JS: &str = r#"(function (natives) {
   // Loads and starts evaluating `key`. A load failure throws and registers nothing.
   function instantiate(key, parentStack) {
     var loaded;
-    if (key.slice(0, 3) === 'ns:') {
+    if (isBuiltin(key)) {
       if (!builtins.has(key)) throw new Error("Cannot find module '" + key + "'");
       loaded = { kind: 'cjs', value: builtins.get(key) };
     } else {
@@ -576,6 +578,8 @@ const RUNNER_JS: &str = r#"(function (natives) {
     }
   }
 
+  function createRequire(file) { return natives.createRequire(String(file && file.href || file)); }
+
   // dev host API for @nativescript/vite (policy stays in JS there)
   builtins.set('ns:module', Object.freeze({
     configureLoader: function (config) { natives.configure(JSON.stringify(config == null ? {} : config)); },
@@ -588,13 +592,14 @@ const RUNNER_JS: &str = r#"(function (natives) {
     },
     getLoadedModuleUrls: function () {
       var keys = [];
-      registry.forEach(function (_, key) { if (key.slice(0, 3) !== 'ns:') keys.push(key); });
+      registry.forEach(function (_, key) { if (!isBuiltin(key)) keys.push(key); });
       natives.cjsKeys().forEach(function (key) { if (!registry.has(key)) keys.push(key); });
       return keys.map(fileUrl);
     },
-    createRequire: function (file) { return natives.createRequire(String(file && file.href || file)); },
+    createRequire: createRequire,
     setDevBootComplete: function (done) { natives.setBootComplete(!!done); }
   }));
+  builtins.set('node:module', Object.freeze({ createRequire: createRequire }));
 
   return {
     importer: function (key) { return function (spec) { return dynamicImport(spec, key); }; },

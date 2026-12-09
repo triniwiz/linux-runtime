@@ -356,9 +356,29 @@ fn normalize_query(query: &str, strip: &[String]) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join("&"))
 }
 
-/// Builtin modules (`ns:module`), resolved by the engine.
+/// Imported by every `@nativescript/vite` chunk that uses `require`, so it loads in release.
+pub const NODE_MODULE: &str = "node:module";
+
+/// Builtin modules (`ns:module`, `node:module`), resolved by the engine.
 pub fn is_builtin(path: &Path) -> bool {
-    path.to_string_lossy().starts_with("ns:")
+    let path = path.to_string_lossy();
+    path.starts_with("ns:") || path == NODE_MODULE
+}
+
+pub fn app_url_to_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("app://")?;
+    let root = app_root()?;
+    let rest = rest.trim_start_matches('/');
+    Some(if rest.is_empty() { root } else { root.join(rest) })
+}
+
+/// A trailing `/` names a folder, as in Node.
+pub fn require_dir(path: &Path, file_or_url: &str) -> PathBuf {
+    if file_or_url.ends_with('/') {
+        path.to_path_buf()
+    } else {
+        dir_of(path)
+    }
 }
 
 /// The app folder, once the entry runs.
@@ -402,6 +422,9 @@ pub fn resolve(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, String> {
 }
 
 fn resolve_uncanonical(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, String> {
+    if spec == NODE_MODULE {
+        return Ok(PathBuf::from(spec));
+    }
     if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("ns:") {
         check_remote(spec)?;
         return Ok(PathBuf::from(spec));
@@ -674,5 +697,30 @@ mod system_lib {
             let err = resolve(spec, Path::new("/"), Kind::Require).unwrap_err();
             assert!(err.contains("inside lib/"), "{spec}: {err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod node_module {
+    use super::*;
+
+    #[test]
+    fn is_a_builtin_outside_the_remote_gate() {
+        let path = resolve(NODE_MODULE, Path::new("/"), Kind::Import).unwrap();
+        assert_eq!(path, PathBuf::from(NODE_MODULE));
+        assert!(is_builtin(&path));
+        assert!(!is_builtin(Path::new("node:fs")));
+    }
+
+    #[test]
+    fn require_dir_takes_a_trailing_slash_as_the_folder() {
+        assert_eq!(require_dir(Path::new("/app/chunk.mjs"), "file:///app/chunk.mjs"), PathBuf::from("/app"));
+        assert_eq!(require_dir(Path::new("/app"), "app:///"), PathBuf::from("/app"));
+        assert_eq!(require_dir(Path::new("/app/vendor"), "/app/vendor/"), PathBuf::from("/app/vendor"));
+    }
+
+    #[test]
+    fn app_urls_need_an_app_root() {
+        assert_eq!(app_url_to_path("file:///x"), None);
     }
 }
