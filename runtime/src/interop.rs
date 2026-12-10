@@ -354,9 +354,9 @@ fn set_fast_method<'s>(
     target: v8::Local<'s, v8::Template>,
     name: &str,
     callback: impl v8::MapFnTo<v8::FunctionCallback>,
-    fast: v8::fast_api::CFunction,
+    fast: &'static [v8::fast_api::CFunction],
 ) {
-    let f = v8::FunctionTemplate::builder(callback).build_fast(scope, &[fast]);
+    let f = v8::FunctionTemplate::builder(callback).build_fast(scope, fast);
     let key = v8::String::new(scope, name).unwrap();
     target.set(key.into(), f.into());
 }

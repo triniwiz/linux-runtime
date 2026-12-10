@@ -9,11 +9,8 @@ static PLATFORM: OnceLock<v8::SharedRef<v8::Platform>> = OnceLock::new();
 /// Hands V8 ICU's data before `V8::initialize`, from @nativescript/linux-icu (or the
 /// `embed-icu` build); see `nativescript_core::icu`.
 fn init_icu() {
-    #[cfg(feature = "embed-icu")]
-    let embedded = Some(icudtl::ICU_DATA);
-    #[cfg(not(feature = "embed-icu"))]
-    let embedded = None;
-    nativescript_core::icu::init(77, embedded, v8::icu::set_common_data_77, v8::icu::set_default_locale);
+    use nativescript_core::icu;
+    icu::init(78, icu::EMBEDDED, v8::icu::set_common_data_78, v8::icu::set_default_locale);
 }
 
 /// Initializes V8 once with `flags`; call before the runtime is created.

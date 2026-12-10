@@ -68,8 +68,23 @@ pub fn info(args: &[ValueKind], ret: CType) -> &'static CFunctionInfo {
         .0
 }
 
+struct Overloads(&'static [FastFunction]);
+// written once, then only read by V8
+unsafe impl Send for Overloads {}
+
+/// `address` as a template's only fast overload. V8 keeps a pointer to a template's
+/// overloads, so they must be `'static`: one leaked slice per address and signature.
+pub fn overloads(address: *const c_void, info: &'static CFunctionInfo) -> &'static [FastFunction] {
+    static OVERLOADS: OnceLock<Mutex<HashMap<(usize, usize), Overloads>>> = OnceLock::new();
+    let key = (address as usize, info as *const CFunctionInfo as usize);
+    let mut all = OVERLOADS.get_or_init(Default::default).lock().unwrap();
+    all.entry(key)
+        .or_insert_with(|| Overloads(Box::leak(Box::new([FastFunction::new(address, info)]))))
+        .0
+}
+
 /// Fast overload for `function`, if its signature has one.
-pub fn overload(function: &CFunction) -> Option<FastFunction> {
+pub fn overload(function: &CFunction) -> Option<&'static [FastFunction]> {
     function.fast.as_ref()?;
     // callback params mean JS functions (full marshalling) and C calling back into JS,
     // which costs more from inside a fast call
@@ -90,11 +105,11 @@ pub fn overload(function: &CFunction) -> Option<FastFunction> {
     };
     // per function, for CPU profiles (see crate::thunks)
     let address = crate::thunks::entry(address, function.address);
-    Some(FastFunction::new(address, info(&function.args, ret)))
+    Some(overloads(address, info(&function.args, ret)))
 }
 
 /// Fast overload of `function` as a method: the receiver is its first argument.
-pub fn method_overload(function: &CFunction) -> Option<FastFunction> {
+pub fn method_overload(function: &CFunction) -> Option<&'static [FastFunction]> {
     function.fast.as_ref()?;
     if function.args.first() != Some(&ValueKind::Pointer)
         || function
@@ -113,7 +128,7 @@ pub fn method_overload(function: &CFunction) -> Option<FastFunction> {
         (false, true) => METHOD_FLOAT_TRAMPOLINES[ints],
     };
     let address = crate::thunks::entry(address, function.address);
-    Some(FastFunction::new(address, info(&function.args[1..], ret)))
+    Some(overloads(address, info(&function.args[1..], ret)))
 }
 
 const STRINGS: usize = 1024;
@@ -626,12 +641,12 @@ unsafe extern "C" fn pointer_equals(
 }
 
 /// Fast overload of an `interop.Pointer` method, by name.
-pub fn pointer_method(name: &str) -> Option<FastFunction> {
+pub fn pointer_method(name: &str) -> Option<&'static [FastFunction]> {
     let (address, info): (*const c_void, &'static StaticInfo) = match name {
         "toNumber" => (pointer_to_number as *const c_void, &TO_NUMBER),
         "toBigInt" => (pointer_to_bigint as *const c_void, &TO_BIGINT),
         "equals" => (pointer_equals as *const c_void, &EQUALS),
         _ => return None,
     };
-    Some(FastFunction::new(address, &info.0))
+    Some(overloads(address, &info.0))
 }

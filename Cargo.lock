@@ -629,12 +629,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
-name = "icudtl"
-version = "0.77.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca4e9768b93b4f7ff398ace3394f5300814a4aca898d6802bc0499a871eab5ca"
-
-[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -896,7 +890,6 @@ dependencies = [
 name = "nativescript-runtime"
 version = "0.1.0"
 dependencies = [
- "icudtl",
  "libc",
  "libffi",
  "nativescript-core",
@@ -913,7 +906,6 @@ name = "nativescript-v8"
 version = "0.1.0"
 dependencies = [
  "cc",
- "icudtl",
  "nativescript-core",
  "nativescript-napi",
  "nativescript-napi-buffer",
@@ -2030,9 +2022,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "v8"
-version = "147.4.0"
+version = "158.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2df8fffd507fb18ed000673a83d937f58e60fb07f3306b2274284125b15137cd"
+checksum = "9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f"
 dependencies = [
  "bindgen",
  "bitflags",

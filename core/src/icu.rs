@@ -99,9 +99,24 @@ pub fn missing_hint() -> String {
     format!("no ICU data ({LIBRARY}): Intl, localeCompare and toLocale*String will throw; add {PACKAGE} to the app")
 }
 
+/// ICU's data built into the binary by the `embed-icu` feature: `icu/icudtl.dat`, the
+/// data [`PACKAGE`] ships. `None` without the feature.
+#[cfg(feature = "embed-icu")]
+pub static EMBEDDED: Option<&[u8]> = Some(&EMBEDDED_DATA.0);
+#[cfg(not(feature = "embed-icu"))]
+pub static EMBEDDED: Option<&[u8]> = None;
+
+/// V8 requires ICU's data to be 16-byte aligned.
+#[cfg(feature = "embed-icu")]
+#[repr(C, align(16))]
+struct Aligned<T: ?Sized>(T);
+
+#[cfg(feature = "embed-icu")]
+static EMBEDDED_DATA: &Aligned<[u8]> = &Aligned(*include_bytes!("../../icu/icudtl.dat"));
+
 /// Hands an engine ICU's data; call before the engine initializes. `major` is the ICU
-/// major version the engine was built against (V8 147: 77) and `set_data` its setter
-/// (`v8::icu::set_common_data_77`). The data comes from [`PACKAGE`], else `embedded`.
+/// major version the engine was built against (V8 158: 78) and `set_data` its setter
+/// (`v8::icu::set_common_data_78`). The data comes from [`PACKAGE`], else `embedded`.
 /// Then the default locale follows the environment. Returns whether ICU has data.
 ///
 /// Without data every `Intl` API and the locale-aware methods throw "Internal error.

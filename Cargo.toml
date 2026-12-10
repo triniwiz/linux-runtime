@@ -35,10 +35,9 @@ license = "Apache-2.0"
 nativescript-metadata = { path = "metadata" }
 nativescript-core = { path = "core" }
 nativescript-runtime = { path = "runtime" }
-v8 = "147"
-# ICU 77 data for V8 (Intl, localeCompare, toLocale*String); must match v8's ICU major.
-# The source of @nativescript/linux-icu (scripts/build-icu.sh) and of the embed-icu feature.
-icudtl = "0.77.1"
+# ICU 78 (Intl, localeCompare, toLocale*String). Its data is icu/icudtl.dat, whose ICU major
+# must match; see icu/README.md.
+v8 = "158"
 libffi = "5.1.0"
 libc = "0.2"
 memmap2 = "0.9"

@@ -2,28 +2,43 @@
 //! the v8 crate's headers; rusty_v8's static lib provides the V8 symbols.
 use std::path::PathBuf;
 
-/// The v8 crate's C++ headers, from its registry source (`DEP_V8_*` isn't exported).
+/// The v8 crate's C++ headers, from its registry source (`DEP_V8_*` isn't exported). The
+/// version comes from the Cargo.lock that resolved it, so the headers match the linked lib.
 fn v8_include() -> PathBuf {
+    let (lock, version) = locked_v8_version();
+    println!("cargo:rerun-if-changed={}", lock.display());
     let home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join(".cargo"));
-    let version = "147.";
-    let mut hits: Vec<PathBuf> = std::fs::read_dir(home.join("registry/src"))
+    let src = home.join("registry/src");
+    std::fs::read_dir(&src)
         .into_iter()
         .flatten()
         .flatten()
-        .flat_map(|index| std::fs::read_dir(index.path()).into_iter().flatten().flatten())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(&format!("v8-{version}")))
-                && p.join("v8/include/v8.h").exists()
-        })
-        .collect();
-    hits.sort();
-    hits.pop()
-        .map(|p| p.join("v8/include"))
-        .expect("v8 crate sources (v8-147.x/v8/include) not found in the cargo registry")
+        .map(|index| index.path().join(format!("v8-{version}/v8/include")))
+        .find(|include| include.join("v8.h").exists())
+        .unwrap_or_else(|| panic!("v8-{version}/v8/include not found under {src:?}"))
+}
+
+/// The v8 version in the nearest Cargo.lock above this crate, and that lock's path.
+fn locked_v8_version() -> (PathBuf, String) {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let lock = manifest
+        .ancestors()
+        .map(|dir| dir.join("Cargo.lock"))
+        .find(|lock| lock.exists())
+        .expect("no Cargo.lock above the crate");
+    let text = std::fs::read_to_string(&lock).unwrap();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line == r#"name = "v8""# {
+            let version = lines.next().and_then(|l| l.strip_prefix(r#"version = ""#)?.strip_suffix('"'));
+            if let Some(version) = version {
+                return (lock, version.to_owned());
+            }
+        }
+    }
+    panic!("no v8 package in {lock:?}");
 }
 
 fn main() {

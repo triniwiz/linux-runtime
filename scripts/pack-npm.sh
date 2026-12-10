@@ -149,15 +149,10 @@ pack_addon() {
 
 pack_icu() {
     local out="dist/npm/linux-icu"
-    local crate
-    crate="$(cargo metadata --format-version 1 --features nativescript-runtime/embed-icu | python3 -c '
-import json, os, sys
-print(os.path.dirname(next(p for p in json.load(sys.stdin)["packages"] if p["name"] == "icudtl")["manifest_path"]))')"
     rm -rf "$out"
     mkdir -p "$out/platforms/linux/lib/$ARCH"
     install -m 644 "target/icu/$ARCH/libnativescript_icu.so" "$out/platforms/linux/lib/$ARCH/"
-    cp icu/README.md "$out/"
-    cp "$crate/LICENSE-ICU" "$crate/LICENSE-MIT" "$out/"
+    cp icu/README.md icu/LICENSE-ICU "$out/"
     # "nativescript" makes it a plugin; the CLI warns about plugins whose platforms.linux is
     # newer than the installed runtime, so it names the oldest runtime instead of this version.
     cat > "$out/package.json" <<JSON
@@ -165,10 +160,10 @@ print(os.path.dirname(next(p for p in json.load(sys.stdin)["packages"] if p["nam
   "name": "@nativescript/linux-icu",
   "version": "$VERSION",
   "description": "ICU data for the NativeScript Linux runtime: Intl, localeCompare, toLocale*String",
-  "license": "Unicode-3.0 AND MIT",
+  "license": "Unicode-3.0",
   "repository": "github:NativeScript/linux",
   "keywords": ["NativeScript", "Linux", "ICU", "Intl"],
-  "files": ["platforms", "README.md", "LICENSE-ICU", "LICENSE-MIT"],
+  "files": ["platforms", "README.md", "LICENSE-ICU"],
   "nativescript": { "platforms": { "linux": "0.1.0-alpha.0" } }
 }
 JSON
