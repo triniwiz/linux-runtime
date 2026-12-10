@@ -1,8 +1,10 @@
-//! Interop object internal fields: [0] kind, [1] address, [2] type index + 1
-//! (aligned pointer slots, stored `<< 1`), [3] owner.
+//! Interop object internal fields, Smis: [0] kind | (type index + 1) << 2, [1] and [2]
+//! the address's low and high halves, [3] owner. Aligned pointer fields would cost a
+//! cppgc allocation per write since V8 15.
+
+use crate::tagged;
 
 pub const FIELDS: usize = 4;
-const TAG: u16 = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -11,14 +13,40 @@ pub enum Kind {
     Struct = 3,
 }
 
-#[inline]
-fn get(o: v8::Local<v8::Object>, i: i32) -> usize {
-    (unsafe { o.get_aligned_pointer_from_internal_field(i, TAG) } as usize) >> 1
+extern "C" {
+    fn v8__Object__GetInternalField(this: *const v8::Object, index: i32) -> *const usize;
+    fn v8__Object__SetInternalField(this: *const v8::Object, index: i32, data: *const usize);
 }
 
 #[inline]
-fn set(o: v8::Local<v8::Object>, i: i32, v: usize) {
-    o.set_aligned_pointer_in_internal_field(i, (v << 1) as *const std::ffi::c_void, TAG);
+fn get(o: v8::Local<v8::Object>, i: usize) -> u32 {
+    if tagged::raw_fields() {
+        return unsafe { tagged::object_field(&o, i) };
+    }
+    unsafe { api_field(&o, i) }
+}
+
+#[inline]
+fn set(o: v8::Local<v8::Object>, i: usize, v: u32) {
+    if tagged::raw_fields() {
+        return unsafe { tagged::set_object_field(&o, i, v) };
+    }
+    unsafe { set_api_field(&o, i, v) }
+}
+
+/// Field `i` read through the V8 API (a handle in the current scope).
+pub(crate) unsafe fn api_field(o: &v8::Object, i: usize) -> u32 {
+    let slot = unsafe { v8__Object__GetInternalField(o, i as i32) };
+    if slot.is_null() {
+        return 0;
+    }
+    tagged::smi_value(unsafe { *slot })
+}
+
+unsafe fn set_api_field(o: &v8::Object, i: usize, v: u32) {
+    // SetInternalField reads the value from the handle slot it is given
+    let slot = tagged::smi_value_word(v);
+    unsafe { v8__Object__SetInternalField(o, i as i32, &slot) };
 }
 
 #[inline]
@@ -30,7 +58,7 @@ pub fn of(v: v8::Local<v8::Value>) -> Option<(v8::Local<v8::Object>, Kind)> {
     if o.internal_field_count() != FIELDS {
         return None;
     }
-    let kind = match get(o, 0) {
+    let kind = match get(o, 0) & 3 {
         1 => Kind::Pointer,
         2 => Kind::Reference,
         3 => Kind::Struct,
@@ -52,29 +80,45 @@ pub fn init<'s>(
     type_index: Option<u32>,
     owner: Option<v8::Local<'s, v8::Value>>,
 ) {
-    set(o, 0, kind as usize);
-    set(o, 1, address);
-    set_type(o, type_index);
+    set(o, 0, kind as u32 | type_bits(type_index));
+    set_address(o, address);
     let owner = owner.unwrap_or_else(|| v8::undefined(scope).into());
     o.set_internal_field(3, owner.into());
 }
 
 #[inline]
 pub fn address(o: v8::Local<v8::Object>) -> usize {
-    get(o, 1)
+    (get(o, 1) as u64 | (get(o, 2) as u64) << 32) as usize
 }
 
+#[inline]
 pub fn set_address(o: v8::Local<v8::Object>, address: usize) {
-    set(o, 1, address);
+    set(o, 1, address as u64 as u32);
+    set(o, 2, ((address as u64) >> 32) as u32);
 }
 
 #[inline]
 pub fn type_index(o: v8::Local<v8::Object>) -> Option<u32> {
-    get(o, 2).checked_sub(1).map(|i| i as u32)
+    (get(o, 0) >> 2).checked_sub(1)
+}
+
+fn type_bits(type_index: Option<u32>) -> u32 {
+    let bits = type_index.map_or(0, |i| i + 1);
+    assert!(bits < 1 << 30, "too many interop types");
+    bits << 2
 }
 
 pub fn set_type(o: v8::Local<v8::Object>, type_index: Option<u32>) {
-    set(o, 2, type_index.map(|i| i as usize + 1).unwrap_or(0));
+    set(o, 0, get(o, 0) & 3 | type_bits(type_index));
+}
+
+/// Raw internal field `i` (a Smi) for other kinds of objects with internal fields.
+pub fn field(o: v8::Local<v8::Object>, i: usize) -> u32 {
+    get(o, i)
+}
+
+pub fn set_field(o: v8::Local<v8::Object>, i: usize, v: u32) {
+    set(o, i, v)
 }
 
 pub fn owner<'s>(
@@ -127,8 +171,6 @@ pub struct Factory {
     _prototype: Option<v8::Global<v8::Object>>,
     /// handle slot of `_prototype`, stable while it lives
     proto_slot: *const v8::Object,
-    /// address field written in place (layout checked by `tagged::Layout::probe`)
-    raw_fields: std::cell::Cell<bool>,
     kind: Kind,
     type_index: Option<u32>,
 }
@@ -139,7 +181,6 @@ impl Factory {
         template: v8::Local<'s, v8::ObjectTemplate>,
         kind: Kind,
         type_index: Option<u32>,
-        raw_fields: bool,
     ) -> Self {
         let prototype = template.new_instance(scope).and_then(|o| {
             init(scope, o, kind, 0, type_index, None);
@@ -157,7 +198,6 @@ impl Factory {
             template: v8::Global::new(scope, template),
             _prototype: prototype,
             proto_slot,
-            raw_fields: std::cell::Cell::new(raw_fields),
             kind,
             type_index,
         }
@@ -168,10 +208,6 @@ impl Factory {
         self.proto_slot as *const usize
     }
 
-    pub fn set_raw_fields(&self, on: bool) {
-        self.raw_fields.set(on && !self.proto_slot.is_null());
-    }
-
     /// [`Self::make`] without a scope, for API callbacks: a handle in the callback's
     /// handle scope, or `None` without a prototype instance or raw field writes.
     #[inline]
@@ -180,14 +216,14 @@ impl Factory {
         isolate: v8::UnsafeRawIsolatePtr,
         address: usize,
     ) -> Option<*const v8::Object> {
-        if self.proto_slot.is_null() || !self.raw_fields.get() {
+        if self.proto_slot.is_null() || !tagged::raw_fields() {
             return None;
         }
         let o = unsafe { v8_object_clone(self.proto_slot, isolate) };
         if o.is_null() {
             return None;
         }
-        unsafe { crate::tagged::set_object_field(&*o, 1, address) };
+        unsafe { tagged::set_object_address(&*o, address) };
         Some(o)
     }
 
@@ -200,11 +236,7 @@ impl Factory {
     ) -> Option<v8::Local<'s, v8::Object>> {
         if !self.proto_slot.is_null() {
             let o = unsafe { clone_slot(scope, self.proto_slot) }?;
-            if self.raw_fields.get() {
-                unsafe { crate::tagged::set_object_field(&o, 1, address) };
-            } else {
-                set_address(o, address);
-            }
+            set_address(o, address);
             if let Some(owner) = owner {
                 set_owner(o, owner);
             }

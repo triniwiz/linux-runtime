@@ -137,7 +137,6 @@ impl State {
                 factory.make(scope, addr, None)
             });
         if let Some(layout) = layout {
-            factory.set_raw_fields(true);
             let _ = self.tagged.set(layout);
         }
     }

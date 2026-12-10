@@ -166,7 +166,11 @@ fn synthetic_steps<'s>(
         let value = v8::Local::new(scope, &value);
         module.set_synthetic_module_export(scope, name, value)?;
     }
-    Some(v8::undefined(scope).into())
+    // V8 checks the steps return a promise
+    let resolver = v8::PromiseResolver::new(scope)?;
+    let undefined = v8::undefined(scope);
+    resolver.resolve(scope, undefined.into())?;
+    Some(resolver.get_promise(scope).into())
 }
 
 fn resolve_callback<'s>(

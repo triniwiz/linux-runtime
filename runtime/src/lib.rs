@@ -153,6 +153,12 @@ impl Runtime {
         &self.state.meta
     }
 
+    /// Whether V8's value layout matched the in-place reads (`tagged`): every fast path
+    /// depends on it, and calls still work, much slower, when it doesn't.
+    pub fn fast_paths(&self) -> bool {
+        self.state.tagged().is_some_and(|l| l.callback_info()) && tagged::raw_fields()
+    }
+
     /// Runs a classic script. Uncaught exceptions are printed and returned as `Err`.
     pub fn run_script(&mut self, source: &str, name: &str) -> Result<(), String> {
         // includes errors thrown by C -> JS callbacks
