@@ -1120,7 +1120,7 @@ fn get_prop<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>
         return throw_error(scope, "expected a GObject and a GParamSpec");
     };
     let value = gobj::read_property(object, handles::address(pspec));
-    let v = unsafe { to_js(scope, &st, gobj::read(&value.0[0])) };
+    let v = unsafe { to_js(scope, &st, gobj::read(&value.0)) };
     rv.set(v);
 }
 

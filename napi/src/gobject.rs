@@ -1082,7 +1082,7 @@ unsafe extern "C" fn get_prop(env: napi_env, info: napi_callback_info) -> napi_v
         return null_mut();
     };
     let value = gobj::read_property(object, pspec);
-    to_js(st, unsafe { gobj::read(&value.0[0]) })
+    to_js(st, unsafe { gobj::read(&value.0) })
 }
 
 /// `natives.gobjectSet(object, pspec, value)`
