@@ -51,5 +51,6 @@ bench('connect + disconnect', () => action.disconnect(action.connect('activate',
 const busy = g_simple_action_new('busy', null);
 if (!filter || 'connect + disconnect, 2000 live'.includes(filter)) for (let i = 0; i < 2000; i++) busy.connect('activate', () => {});
 bench('connect + disconnect, 2000 live', () => action.disconnect(action.connect('activate', () => {})), 100_000);
-bench('g_simple_action_new()', () => g_simple_action_new('x', null), 100_000);
+// unannotated: the caller owns a reference, as in C
+bench('g_simple_action_new() + unref', () => g_object_unref(g_simple_action_new('x', null)), 100_000);
 bench('new Counter()', () => new Counter(), 100_000);
