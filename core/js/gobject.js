@@ -302,9 +302,10 @@
     add(gtype, structFor(gtype, ['Class']), (m) => own(proto, m) && typeof Object.getOwnPropertyDescriptor(proto, m).value === 'function');
     for (const iface of natives.gobjectInterfaces(gtype)) add(iface, structFor(iface, ['Interface', 'Iface']), (m) => m in proto);
     if (name === 'GObject') {
-      define(proto, 'connect', function (signal, handler, after = false) {
-        return (after ? g_signal_connect_after : g_signal_connect)(this, signal, handler);
-      });
+      const native = natives.gobjectConnect;
+      define(proto, 'connect', native
+        ? function (signal, handler, after = false) { return native(this, signal, handler, null, after); }
+        : function (signal, handler, after = false) { return (after ? g_signal_connect_after : g_signal_connect)(this, signal, handler); });
       define(proto, 'disconnect', function (id) {
         g_signal_handler_disconnect(this, id);
       });
@@ -355,7 +356,7 @@
     return cls;
   }
 
-  define(g, '__nsGObject', Object.freeze({ register, extend, populate, gtype: typeFromName, object: natives.gobjectPointerType(), handler: natives.gobjectHandler }));
+  define(g, '__nsGObject', Object.freeze({ register, extend, populate, gtype: typeFromName, object: natives.gobjectPointerType(), handler: natives.gobjectHandler, connect: natives.gobjectConnect }));
   if (g.NativeClass === undefined) {
     define(g, 'NativeClass', (...args) => (typeof args[0] === 'function' ? args[0] : (cls) => cls));
   }

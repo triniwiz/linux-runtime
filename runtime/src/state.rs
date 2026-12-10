@@ -16,12 +16,15 @@ pub struct State {
     pub thread: std::thread::ThreadId,
     pub functions: RefCell<HashMap<MetaId, Rc<CFunction>>>,
     struct_arena: RefCell<Option<(v8::Global<v8::ArrayBuffer>, usize, usize)>>,
-    /// libffi closures handed to C, kept alive for the lifetime of the runtime
-    pub closures: RefCell<Vec<Box<ClosureData>>>,
+    /// libffi closures handed to C, kept alive for the lifetime of the runtime; by
+    /// address, as signal handlers are freed one at a time
+    pub closures: RefCell<HashMap<usize, Box<ClosureData>>>,
     /// bumped when closures are released (invalidates cached closure lookups)
     pub closure_generation: Cell<u64>,
     pub keys: crate::interop::keys::Keys,
     pub pointers: RefCell<Option<crate::handles::Factory>>,
+    /// Pointers that keep an owner alive (memory of a buffer, a struct copy)
+    pub owned_pointers: RefCell<Option<crate::handles::Factory>>,
     /// struct views, keyed by type index
     pub struct_views: RefCell<HashMap<u32, Rc<crate::handles::Factory>>>,
     /// accessor data of struct view fields
@@ -74,6 +77,7 @@ impl State {
             closure_generation: Cell::new(0),
             keys: Default::default(),
             pointers: Default::default(),
+            owned_pointers: Default::default(),
             struct_views: Default::default(),
             fields: Default::default(),
             main_context: crate::event_loop::MainContext::for_current_thread(),
@@ -129,12 +133,18 @@ impl State {
     /// Probes the V8 value layout once `interop` is installed.
     pub fn probe_layout(&self, scope: &mut v8::PinScope) {
         let pointers = self.pointers.borrow();
-        let Some(factory) = pointers.as_ref() else {
+        let owned_pointers = self.owned_pointers.borrow();
+        let (Some(factory), Some(owned)) = (pointers.as_ref(), owned_pointers.as_ref()) else {
             return;
         };
         let layout =
-            crate::tagged::Layout::probe(scope, factory.prototype_slot(), |scope, addr| {
-                factory.make(scope, addr, None)
+            crate::tagged::Layout::probe(scope, factory.prototype_slot(), |scope, addr, owner| {
+                if owner {
+                    let owner = v8::Object::new(scope);
+                    owned.make(scope, addr, Some(owner.into()))
+                } else {
+                    factory.make(scope, addr, None)
+                }
             });
         if let Some(layout) = layout {
             let _ = self.tagged.set(layout);

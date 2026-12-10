@@ -13,7 +13,8 @@ use nativescript_core::call::{
     CallDesc, FastCall, FloatRegs, IntRegs, ValueKind, FLOAT_REGS, INT_REGS,
 };
 use nativescript_core::closure::Closure;
-#[cfg(target_arch = "x86_64")]
+use nativescript_core::gobject::{self as gobj, GValue};
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use nativescript_core::closure::{RegisterClosure, Registers};
 use nativescript_metadata::{MetaId, Type};
 use std::cell::Cell;
@@ -830,7 +831,7 @@ pub struct ClosureData {
     ret: ValueKind,
     ret_size: usize,
     /// per argument: (float register, register index), for register closures
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
     slots: Vec<(bool, u8)>,
     state: *const State,
     closure: Option<ClosureCode>,
@@ -839,11 +840,13 @@ pub struct ClosureData {
     method: Option<bool>,
     /// a signal handler's: freed when GLib finalizes its closure, not by `interop.release`
     handler: bool,
+    /// passed to a signal handler after the signal's arguments
+    user_data: usize,
 }
 
 enum ClosureCode {
     Ffi(Closure),
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     Registers(RegisterClosure),
 }
 
@@ -852,7 +855,7 @@ impl ClosureData {
     fn code(&self) -> usize {
         match &self.closure {
             Some(ClosureCode::Ffi(c)) => c.code as usize,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             Some(ClosureCode::Registers(c)) => c.code as usize,
             None => 0,
         }
@@ -887,7 +890,7 @@ unsafe extern "C" fn function_collected(info: *const c_void) {
 
 /// Drops the weak handles of handlers while the isolate is still there.
 pub fn reset_weak_handlers(st: &State) {
-    for c in st.closures.borrow().iter() {
+    for c in st.closures.borrow().values() {
         c.reset_weak();
     }
 }
@@ -905,7 +908,7 @@ fn closure_data_for<'s>(
             return Ok(b.u64_value().0 as usize as *const ClosureData);
         }
     }
-    let ptr = new_closure_data(scope, st, function, signature, None, false, false)?;
+    let ptr = new_closure_data(scope, st, function, signature, None)?;
     let value = v8::BigInt::new_from_u64(scope, ptr as usize as u64);
     function.set_private(scope, key, value.into());
     Ok(ptr)
@@ -917,8 +920,6 @@ fn new_closure_data<'s>(
     function: v8::Local<'s, v8::Function>,
     signature: &[Type],
     method: Option<bool>,
-    handler: bool,
-    weak: bool,
 ) -> Result<*const ClosureData, String> {
     let ret = match ValueKind::of_arg(&signature[0]) {
         // strings returned to C would dangle: only the full conversion takes them
@@ -951,8 +952,26 @@ fn new_closure_data<'s>(
         state: st as *const State,
         closure: None,
         method,
-        handler,
+        handler: false,
+        user_data: 0,
     });
+    hold(scope, &mut data, function, false);
+    let userdata = &mut *data as *mut ClosureData as *mut c_void;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if registers.is_some() {
+        data.closure =
+            RegisterClosure::new(register_trampoline, userdata).map(ClosureCode::Registers);
+    }
+    if data.closure.is_none() {
+        let closure = Closure::new(st, signature, closure_trampoline, userdata)?;
+        data.closure = Some(ClosureCode::Ffi(closure));
+    }
+    let ptr = &*data as *const ClosureData;
+    st.closures.borrow_mut().insert(ptr as usize, data);
+    Ok(ptr)
+}
+
+fn hold<'s>(scope: &mut v8::PinScope<'s, '_>, data: &mut ClosureData, function: v8::Local<'s, v8::Function>, weak: bool) {
     if weak {
         let isolate: &mut v8::Isolate = scope;
         let parameter = &data.function_slot as *const Cell<*const v8::Function> as *const c_void;
@@ -964,19 +983,194 @@ fn new_closure_data<'s>(
         data.function_slot.set(unsafe { v8::Handle::get_unchecked(&global) as *const v8::Function });
         data.function = Some(global);
     }
-    let userdata = &mut *data as *mut ClosureData as *mut c_void;
-    #[cfg(target_arch = "x86_64")]
-    if registers.is_some() {
-        data.closure =
-            RegisterClosure::new(register_trampoline, userdata).map(ClosureCode::Registers);
+}
+
+/// A signal handler called by its GClosure's marshal ([`handler_marshal`]) with the
+/// signal's GValues, so it needs no C entry point or signature of its own. Freed by
+/// [`release_handler`]. `weak`: the caller keeps `function` alive.
+pub fn marshal_handler<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    st: &State,
+    function: v8::Local<'s, v8::Function>,
+    user_data: usize,
+    weak: bool,
+) -> usize {
+    let mut data = Box::new(ClosureData {
+        function: None,
+        function_slot: Cell::new(std::ptr::null()),
+        main_context: st.main_context.context,
+        signature: Vec::new(),
+        args: Vec::new(),
+        ret: ValueKind::Void,
+        ret_size: 0,
+        slots: Vec::new(),
+        state: st as *const State,
+        closure: None,
+        method: None,
+        handler: true,
+        user_data,
+    });
+    hold(scope, &mut data, function, weak);
+    let ptr = &*data as *const ClosureData as usize;
+    st.closures.borrow_mut().insert(ptr, data);
+    ptr
+}
+
+/// GClosureMarshal of [`marshal_handler`]'s closures.
+pub unsafe extern "C" fn handler_marshal(
+    closure: *mut c_void,
+    ret: *mut GValue,
+    n: u32,
+    params: *const GValue,
+    _hint: *mut c_void,
+    _marshal_data: *mut c_void,
+) {
+    let data = unsafe { &*(gobj::closure_data(closure) as *const ClosureData) };
+    let st = unsafe { &*data.state };
+    if !on_js_thread(st) {
+        let (ret, params) = (ret as usize, params as usize);
+        crate::event_loop::run_on_js_thread(
+            data.main_context,
+            Box::new(move || unsafe { marshal_js(data, ret as *mut GValue, n as usize, params as *const GValue) }),
+        );
+        return;
     }
-    if data.closure.is_none() {
-        let closure = Closure::new(st, signature, closure_trampoline, userdata)?;
-        data.closure = Some(ClosureCode::Ffi(closure));
+    unsafe { marshal_js(data, ret, n as usize, params) };
+    crate::event_loop::schedule_microtasks(st);
+}
+
+extern "C" {
+    fn v8__Isolate__GetCurrentContext(isolate: v8::UnsafeRawIsolatePtr) -> *const usize;
+}
+
+/// Whether `context` is the one JS is running in: a callback during a call from JS.
+#[inline]
+pub(crate) fn is_current(scope: &v8::PinScope<'_, '_, ()>, context: v8::Local<v8::Context>) -> bool {
+    let current = unsafe { v8__Isolate__GetCurrentContext(scope.as_raw_isolate_ptr()) };
+    // SAFETY: both are handle slots
+    !current.is_null() && unsafe { *current == *(&*context as *const v8::Context as *const usize) }
+}
+
+/// `scope` as a scope with a context, for one that is already entered.
+///
+/// # Safety
+/// [`is_current`] must hold for the context the scope is used in.
+#[inline]
+pub(crate) unsafe fn with_current<'a, 's, 'i>(
+    scope: &'a mut v8::PinScope<'s, 'i, ()>,
+) -> &'a mut v8::PinScope<'s, 'i> {
+    // the types differ in a marker only, and the scope's context is looked up when needed
+    unsafe { &mut *(scope as *mut v8::PinScope<'s, 'i, ()> as *mut v8::PinScope<'s, 'i>) }
+}
+
+/// `$tc`: a TryCatch scope in `$context`, entering it unless JS already runs in it.
+/// From the main loop none is entered, and marshalling arguments creates objects before
+/// Function::Call would enter one; entering costs three thread-local isolate lookups.
+macro_rules! js_scope {
+    ($tc:ident, $isolate:expr, $context:expr) => {
+        v8::scope!(let handles, $isolate);
+        let mut entered;
+        let scope: &mut v8::PinScope<'_, '_> = if $crate::ffi::is_current(handles, $context) {
+            unsafe { $crate::ffi::with_current(handles) }
+        } else {
+            entered = v8::ContextScope::new(handles, $context);
+            &mut entered
+        };
+        v8::tc_scope!(let $tc, scope);
+    };
+}
+pub(crate) use js_scope;
+
+extern "C" {
+    // the overload without an isolate looks it up in thread-local storage; MaybeLocal is
+    // returned in a register like Local
+    #[link_name = "_ZN2v88Function4CallEPNS_7IsolateENS_5LocalINS_7ContextEEENS3_INS_5ValueEEEiPS7_"]
+    fn v8_function_call(
+        this: *const v8::Function,
+        isolate: v8::UnsafeRawIsolatePtr,
+        context: *const v8::Context,
+        recv: *const v8::Value,
+        argc: i32,
+        argv: *const v8::Local<v8::Value>,
+    ) -> *const v8::Value;
+}
+
+/// `Function::call` without the binding's lookups of the current context and isolate.
+#[inline]
+fn call<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<v8::Context>,
+    function: &v8::Function,
+    recv: v8::Local<v8::Value>,
+    argv: &[v8::Local<v8::Value>],
+) -> Option<v8::Local<'s, v8::Value>> {
+    unsafe {
+        let r = v8_function_call(
+            function,
+            scope.as_raw_isolate_ptr(),
+            &*context,
+            &*recv,
+            argv.len() as i32,
+            argv.as_ptr(),
+        );
+        std::mem::transmute::<*const v8::Value, Option<v8::Local<'s, v8::Value>>>(r)
     }
-    let ptr = &*data as *const ClosureData;
-    st.closures.borrow_mut().push(data);
-    Ok(ptr)
+}
+
+unsafe fn marshal_js(data: &ClosureData, ret: *mut GValue, n: usize, params: *const GValue) {
+    let st = unsafe { &*data.state };
+    let Some(context) = st.context_local() else {
+        return;
+    };
+    let isolate = unsafe { &mut *st.isolate.get() };
+    js_scope!(tc, isolate, context);
+    let Some(function) = (unsafe { data.function_slot.get().as_ref() }) else {
+        return;
+    };
+    let rooted;
+    let function = if data.function.is_none() {
+        // a GC while the arguments are read could collect a weak one
+        rooted = v8::Local::new(tc, unsafe { std::mem::transmute::<&v8::Function, v8::Local<v8::Function>>(function) });
+        &*rooted
+    } else {
+        function
+    };
+    let undefined: v8::Local<v8::Value> = v8::undefined(tc).into();
+    let mut inline = [undefined; 8];
+    let mut heap = Vec::new();
+    let argv = if n < inline.len() {
+        &mut inline[..n + 1]
+    } else {
+        heap.resize(n + 1, undefined);
+        &mut heap[..]
+    };
+    for (i, arg) in argv[..n].iter_mut().enumerate() {
+        *arg = unsafe { crate::gobject::signal_arg(tc, st, params.add(i)) };
+    }
+    argv[n] = match data.user_data {
+        0 => v8::null(tc).into(),
+        a => crate::interop::new_pointer(tc, st, a, None).into(),
+    };
+    let Some(result) = call(tc, context, function, undefined, argv) else {
+        if !tc.has_terminated() {
+            if let Some(exception) = tc.exception() {
+                let message = tc.message();
+                report_exception(tc, exception, message);
+                st.uncaught.set(st.uncaught.get() + 1);
+            }
+        }
+        return;
+    };
+    if !ret.is_null() && unsafe { (*ret).g_type } != 0 {
+        if let Err(e) = unsafe { crate::gobject::set_value(tc, ret, result) } {
+            eprintln!("[nativescript] signal handler return value: {e}");
+        }
+    }
+}
+
+fn on_js_thread(st: &State) -> bool {
+    thread_local!(static THREAD: std::thread::ThreadId = std::thread::current().id());
+    THREAD.with(|t| *t) == st.thread
 }
 
 /// C function pointer for a vfunc slot: calls `method` on the JS object of its first
@@ -988,30 +1182,12 @@ pub fn method_closure<'s>(
     signature: &[Type],
     dispose: bool,
 ) -> Result<usize, String> {
-    new_closure_data(scope, st, method, signature, Some(dispose), false, false).map(|d| unsafe { (*d).code() })
-}
-
-/// A closure of its own for one signal connection: (C function pointer, closure data
-/// for [`release_handler`]). Connecting a function twice mustn't share one, as either
-/// disconnect frees it. `weak`: the caller keeps `function` alive.
-pub fn handler_closure<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    st: &State,
-    function: v8::Local<'s, v8::Function>,
-    signature: &[Type],
-    weak: bool,
-) -> Result<(usize, usize), String> {
-    let data = new_closure_data(scope, st, function, signature, None, true, weak)?;
-    Ok((unsafe { (*data).code() }, data as usize))
+    new_closure_data(scope, st, method, signature, Some(dispose)).map(|d| unsafe { (*d).code() })
 }
 
 /// Frees a signal handler's closure: GLib finalized its GClosure.
 pub fn release_handler(st: &State, data: usize) {
-    let released = {
-        let mut closures = st.closures.borrow_mut();
-        let i = closures.iter().position(|c| &**c as *const ClosureData as usize == data);
-        i.map(|i| closures.swap_remove(i))
-    };
+    let released = st.closures.borrow_mut().remove(&data);
     if released.is_some() {
         st.closure_generation.set(st.closure_generation.get() + 1);
     }
@@ -1033,23 +1209,20 @@ pub fn release_closures<'s>(
     st: &State,
     function: v8::Local<'s, v8::Function>,
 ) -> usize {
-    let mut released = Vec::new();
-    {
+    let released: Vec<Box<ClosureData>> = {
         let mut closures = st.closures.borrow_mut();
-        let mut i = 0;
-        while i < closures.len() {
-            let c = &closures[i];
-            // vfuncs live as long as their class, handlers as long as their connection
-            let matches = c.method.is_none()
-                && !c.handler
-                && c.function.as_ref().is_some_and(|g| v8::Local::new(scope, g).strict_equals(function.into()));
-            if matches {
-                released.push(closures.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
-    }
+        // vfuncs live as long as their class, handlers as long as their connection
+        let matching: Vec<usize> = closures
+            .iter()
+            .filter(|(_, c)| {
+                c.method.is_none()
+                    && !c.handler
+                    && c.function.as_ref().is_some_and(|g| v8::Local::new(scope, g).strict_equals(function.into()))
+            })
+            .map(|(&k, _)| k)
+            .collect();
+        matching.iter().filter_map(|k| closures.remove(k)).collect()
+    };
     for data in &released {
         let key = keys::closure(scope, &data.signature);
         let undefined = v8::undefined(scope);
@@ -1069,8 +1242,7 @@ unsafe extern "C" fn closure_trampoline(
 ) {
     let data = unsafe { &*(userdata as *const ClosureData) };
     let st = unsafe { &*data.state };
-    thread_local!(static THREAD: std::thread::ThreadId = std::thread::current().id());
-    if THREAD.with(|t| *t) != st.thread {
+    if !on_js_thread(st) {
         // called by C on another thread: run on the JS thread and wait
         let (ret, args) = (ret as usize, args as usize);
         crate::event_loop::run_on_js_thread(
@@ -1086,7 +1258,7 @@ unsafe extern "C" fn closure_trampoline(
 }
 
 /// Register closure entry: points libffi-style argument pointers at the saved registers.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 unsafe extern "C" fn register_trampoline(
     userdata: *mut c_void,
     regs: *mut Registers,
@@ -1096,7 +1268,7 @@ unsafe extern "C" fn register_trampoline(
     let regs = unsafe { &mut *regs };
     regs.ret = [0; 2];
     regs.fret = [0.0; 2];
-    let mut args = [std::ptr::null_mut::<c_void>(); 14];
+    let mut args = [std::ptr::null_mut::<c_void>(); INT_REGS + FLOAT_REGS];
     for (i, &(float, k)) in data.slots.iter().enumerate() {
         args[i] = if float {
             &mut regs.floats[k as usize] as *mut f64 as *mut c_void
@@ -1126,12 +1298,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
         return;
     };
     let isolate = unsafe { &mut *st.isolate.get() };
-    v8::scope!(let _handles, isolate);
-    v8::callback_scope!(unsafe scope, context);
-    // called from the main loop, no context is entered, and marshalling the arguments
-    // creates objects before Function::Call would enter one
-    let scope = &mut v8::ContextScope::new(scope, context);
-    v8::tc_scope!(let tc, scope);
+    js_scope!(tc, isolate, context);
     let Some(function) = (unsafe { data.function_slot.get().as_ref() }) else {
         return;
     };
@@ -1195,7 +1362,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
             },
         };
     }
-    let called = function.call(tc, recv, argv);
+    let called = call(tc, context, function, recv, argv);
     if let Some(a) = disposing {
         crate::gobject::leave_dispose(st, a);
     }

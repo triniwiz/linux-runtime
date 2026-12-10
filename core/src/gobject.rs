@@ -65,6 +65,12 @@ struct GParamSpec {
     flags: u32,
     value_type: GType,
     owner_type: GType,
+    _nick: gpointer,
+    _blurb: gpointer,
+    _qdata: gpointer,
+    _ref_count: u32,
+    /// gobject.c's PARAM_SPEC_PARAM_ID
+    param_id: u32,
 }
 
 #[repr(C)]
@@ -79,6 +85,17 @@ struct GSignalQuery {
 }
 
 pub type ToggleNotify = unsafe extern "C" fn(gpointer, gpointer, i32);
+/// GClosureMarshal: (closure, return value, n params, params, invocation hint, marshal data)
+pub type Marshal = unsafe extern "C" fn(gpointer, *mut GValue, u32, *const GValue, gpointer, gpointer);
+pub type ClosureNotify = unsafe extern "C" fn(gpointer, gpointer);
+
+#[repr(C)]
+struct GClosure {
+    flags: u32,
+    marshal: gpointer,
+    data: gpointer,
+    notifiers: gpointer,
+}
 
 #[link(name = "gobject-2.0")]
 extern "C" {
@@ -103,6 +120,10 @@ extern "C" {
     fn g_object_class_install_property(class: gpointer, id: u32, pspec: gpointer);
     fn g_object_class_override_property(class: gpointer, id: u32, name: *const c_char);
     fn g_object_class_find_property(class: gpointer, name: *const c_char) -> gpointer;
+    fn g_object_interface_find_property(iface: gpointer, name: *const c_char) -> gpointer;
+    fn g_type_default_interface_ref(type_: GType) -> gpointer;
+    fn g_type_class_peek(type_: GType) -> gpointer;
+    fn g_param_spec_get_redirect_target(pspec: gpointer) -> gpointer;
     fn g_signal_newv(
         name: *const c_char,
         itype: GType,
@@ -117,6 +138,10 @@ extern "C" {
     ) -> u32;
     fn g_signal_parse_name(detailed: *const c_char, itype: GType, id: *mut u32, detail: *mut u32, force: i32) -> i32;
     fn g_signal_query(id: u32, query: *mut GSignalQuery);
+    fn g_closure_new_simple(size: u32, data: gpointer) -> gpointer;
+    fn g_closure_set_marshal(closure: gpointer, marshal: Marshal);
+    fn g_closure_add_finalize_notifier(closure: gpointer, data: gpointer, notify: ClosureNotify);
+    fn g_signal_connect_closure_by_id(instance: gpointer, id: u32, detail: u32, closure: gpointer, after: i32) -> u64;
     fn g_signal_emitv(params: *const GValue, id: u32, detail: u32, ret: *mut GValue);
     pub fn g_object_new_with_properties(
         type_: GType,
@@ -538,11 +563,41 @@ pub struct SignalInfo {
     pub params: Vec<GType>,
 }
 
-pub fn signal_info(gtype: GType, detailed: &CStr) -> Option<SignalInfo> {
+/// (signal id, detail quark) of a signal name with an optional `::detail`.
+pub fn parse_signal(gtype: GType, detailed: &CStr) -> Option<(u32, u32)> {
     let (mut id, mut detail) = (0u32, 0u32);
-    if unsafe { g_signal_parse_name(detailed.as_ptr(), gtype, &mut id, &mut detail, 1) } == 0 {
-        return None;
+    (unsafe { g_signal_parse_name(detailed.as_ptr(), gtype, &mut id, &mut detail, 1) } != 0).then_some((id, detail))
+}
+
+/// Connects a GClosure whose `data` is `data`, called through `marshal` with the
+/// signal's GValues; `notify` runs when GLib finalizes it.
+pub fn connect_closure(
+    instance: usize,
+    (id, detail): (u32, u32),
+    marshal: Marshal,
+    data: usize,
+    notify: ClosureNotify,
+    notify_data: usize,
+    after: bool,
+) -> u64 {
+    unsafe {
+        let closure = g_closure_new_simple(std::mem::size_of::<GClosure>() as u32, data as gpointer);
+        g_closure_set_marshal(closure, marshal);
+        g_closure_add_finalize_notifier(closure, notify_data as gpointer, notify);
+        g_signal_connect_closure_by_id(instance as gpointer, id, detail, closure, after as i32)
     }
+}
+
+/// The `data` of a closure made by [`connect_closure`].
+///
+/// # Safety
+/// `closure` is a GClosure.
+pub unsafe fn closure_data(closure: gpointer) -> usize {
+    unsafe { (*(closure as *const GClosure)).data as usize }
+}
+
+pub fn signal_info(gtype: GType, detailed: &CStr) -> Option<SignalInfo> {
+    let (id, detail) = parse_signal(gtype, detailed)?;
     let mut q = GSignalQuery {
         signal_id: 0,
         signal_name: std::ptr::null(),
@@ -564,6 +619,23 @@ pub fn signal_info(gtype: GType, detailed: &CStr) -> Option<SignalInfo> {
 pub fn emit(values: &[GValue], signal: &SignalInfo, ret: Option<&mut GValue>) {
     let ret = ret.map_or(std::ptr::null_mut(), |r| r as *mut GValue);
     unsafe { g_signal_emitv(values.as_ptr(), signal.id, signal.detail, ret) };
+}
+
+/// A GValue initialized to a type, unset when dropped.
+pub struct Value(pub GValue);
+
+impl Value {
+    pub fn new(gtype: GType) -> Self {
+        let mut v = Value(GValue::default());
+        unsafe { g_value_init(&mut v.0, gtype) };
+        v
+    }
+}
+
+impl Drop for Value {
+    fn drop(&mut self) {
+        unsafe { g_value_unset(&mut self.0) };
+    }
 }
 
 /// GValues initialized to `types`, unset when dropped.
@@ -868,23 +940,41 @@ pub struct PropertyInfo {
 pub fn properties(native: &crate::native::Native, gtype: GType) -> Vec<PropertyInfo> {
     let type_name = type_name(gtype).to_string_lossy().into_owned();
     let prefix = function_prefix(&native.meta, &type_name);
+    // a class implementing an interface's property often has only the interface's
+    // functions for it (GSimpleAction:enabled is g_action_get_enabled)
+    let interfaces: Vec<(GType, String, String)> = all_interfaces(gtype)
+        .into_iter()
+        .filter_map(|iface| {
+            let name = self::type_name(iface).to_string_lossy().into_owned();
+            let prefix = function_prefix(&native.meta, &name)?;
+            Some((iface, name, prefix))
+        })
+        .collect();
     own_properties(gtype)
         .into_iter()
         .map(|(name, pspec)| {
             let (flags, value_type) = unsafe { ((*(pspec as *const GParamSpec)).flags, (*(pspec as *const GParamSpec)).value_type) };
             let value = fundamental(value_type);
             let snake = name.replace('-', "_");
-            let accessor = |kind: &str, args: usize| {
-                let prefix = prefix.as_ref()?;
+            let find = |prefix: &str, receiver: &str, kind: &str, args: usize| {
                 let candidates: &[&str] = if kind == "set" { &["set"] } else { &["get", "is"] };
                 candidates.iter().find_map(|verb| {
                     let function = format!("{prefix}_{verb}_{snake}");
                     let meta = native.meta.find(&function).filter(|m| m.kind() == crate::metadata::MetaKind::Function && !m.is_variadic())?;
                     let signature = meta.signature()?;
                     let fits = signature.len() == args + 2
-                        && receives(&signature[1], &type_name)
+                        && receives(&signature[1], receiver)
                         && if kind == "set" { carries(value, &signature[2], false) } else { carries(value, &signature[0], true) };
                     fits.then_some(function)
+                })
+            };
+            let accessor = |kind: &str, args: usize| {
+                if let Some(f) = prefix.as_ref().and_then(|p| find(p, &type_name, kind, args)) {
+                    return Some(f);
+                }
+                let cname = std::ffi::CString::new(name.as_str()).ok()?;
+                interfaces.iter().find_map(|(iface, iface_name, iface_prefix)| {
+                    interface_has_property(*iface, &cname).then(|| find(iface_prefix, iface_name, kind, args)).flatten()
                 })
             };
             const READABLE: u32 = 1;
@@ -959,6 +1049,22 @@ fn own_properties(gtype: GType) -> Vec<(String, usize)> {
     out
 }
 
+/// Every interface `gtype` implements, its ancestors' included.
+fn all_interfaces(gtype: GType) -> Vec<GType> {
+    unsafe {
+        let mut n = 0;
+        let list = g_type_interfaces(gtype, &mut n);
+        let out = (0..n as usize).map(|i| *list.add(i)).collect();
+        g_free(list as gpointer);
+        out
+    }
+}
+
+fn interface_has_property(iface: GType, name: &CStr) -> bool {
+    // default vtables stay referenced, like the classes
+    unsafe { !g_object_interface_find_property(g_type_default_interface_ref(iface), name.as_ptr()).is_null() }
+}
+
 /// Interfaces `gtype` implements that its parent doesn't.
 pub fn own_interfaces(gtype: GType) -> Vec<GType> {
     let parent = type_parent(gtype);
@@ -977,10 +1083,23 @@ pub fn own_interfaces(gtype: GType) -> Vec<GType> {
     out
 }
 
-pub fn read_property(object: usize, pspec: usize) -> Values {
-    let pspec = pspec as *const GParamSpec;
-    let mut value = Values::with_types(&[unsafe { (*pspec).value_type }]);
-    unsafe { g_object_get_property(object as gpointer, (*pspec).name, &mut value.0[0]) };
+/// Reads a property the way `g_object_get_property` does once it has found the
+/// GParamSpec: through the owner class's `get_property`.
+pub fn read_property(object: usize, pspec: usize) -> Value {
+    let spec = pspec as *const GParamSpec;
+    let mut value = Value::new(unsafe { (*spec).value_type });
+    unsafe {
+        let class = g_type_class_peek((*spec).owner_type) as *const GObjectClass;
+        match class.as_ref().and_then(|c| c.get_property) {
+            Some(get) => {
+                // overridden interface and parent properties
+                let target = g_param_spec_get_redirect_target(pspec as gpointer);
+                let target = if target.is_null() { pspec as gpointer } else { target };
+                get(object as gpointer, (*spec).param_id, &mut value.0, target);
+            }
+            None => g_object_get_property(object as gpointer, (*spec).name, &mut value.0),
+        }
+    }
     value
 }
 

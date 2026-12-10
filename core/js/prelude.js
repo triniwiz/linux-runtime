@@ -196,6 +196,8 @@
   const define = (name, value) =>
     Object.defineProperty(g, name, { value, writable: true, configurable: true, enumerable: false });
   function connect(instance, signal, handler, data, after) {
+    const direct = g.__nsGObject?.connect;
+    if (direct) return direct(instance, signal, handler, data, after);
     const sig = signature(instance, signal);
     const native = g.__nsGObject?.handler;
     if (!native) return g_signal_connect_data(instance, signal, interop.callback(handler, sig), data, null, after);

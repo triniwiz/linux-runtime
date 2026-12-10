@@ -158,7 +158,8 @@ pub fn new_pointer<'s>(
     address: usize,
     owner: Option<v8::Local<'s, v8::Value>>,
 ) -> v8::Local<'s, v8::Object> {
-    st.pointers
+    let factory = if owner.is_some() { &st.owned_pointers } else { &st.pointers };
+    factory
         .borrow()
         .as_ref()
         .expect("interop not installed")
@@ -399,14 +400,8 @@ fn offset_pointer<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: 
     };
     let address = (handles::address(this) as i64).wrapping_add(sign * delta) as usize;
     let owner = handles::owner(scope, this);
-    let p = state_of(&args)
-        .pointers
-        .borrow()
-        .as_ref()
-        .and_then(|f| f.make(scope, address, owner));
-    if let Some(p) = p {
-        rv.set(p.into());
-    }
+    let p = new_pointer(scope, state_of(&args), address, owner);
+    rv.set(p.into());
 }
 
 /// Runtime state passed as the method's data (no isolate slot lookup).
@@ -469,7 +464,7 @@ fn pointer_template<'s>(
 ) -> v8::Local<'s, v8::FunctionTemplate> {
     let tmpl = v8::FunctionTemplate::new(scope, pointer_ctor);
     tmpl.instance_template(scope)
-        .set_internal_field_count(handles::FIELDS);
+        .set_internal_field_count(handles::POINTER_FIELDS);
     let name = v8::String::new(scope, "Pointer").unwrap();
     tmpl.set_class_name(name);
     let proto: v8::Local<v8::Template> = tmpl.prototype_template(scope).into();
@@ -1001,6 +996,13 @@ pub fn install<'s>(
         Kind::Pointer,
         None,
     ));
+    let owned = v8::ObjectTemplate::new(scope);
+    owned.set_internal_field_count(handles::FIELDS);
+    let mut owned = handles::Factory::new(scope, owned, Kind::Pointer, None);
+    let key = v8::String::new(scope, "prototype").unwrap();
+    let proto = pointer.get(scope, key.into()).and_then(|p| p.to_object(scope)).unwrap();
+    owned.set_prototype(scope, proto);
+    *st.owned_pointers.borrow_mut() = Some(owned);
     let key = v8::String::new(scope, "Pointer").unwrap();
     interop.set(scope, key.into(), pointer.into());
 

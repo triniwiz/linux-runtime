@@ -20,7 +20,8 @@ pub struct State {
     pub main_context: MainContext,
     pub thread: std::thread::ThreadId,
     pub functions: RefCell<HashMap<MetaId, Rc<CFunction>>>,
-    pub closures: RefCell<Vec<Box<ClosureData>>>,
+    /// by address, as signal handlers are freed one at a time
+    pub closures: RefCell<HashMap<usize, Box<ClosureData>>>,
     /// bumped when closures are released (invalidates cached closure lookups)
     pub closure_generation: std::cell::Cell<u64>,
     /// constructors: Pointer, Reference
