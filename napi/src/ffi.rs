@@ -9,7 +9,7 @@ use nativescript_core::call::{
     CallDesc, FastCall, FloatRegs, IntRegs, ValueKind, FLOAT_REGS, INT_REGS,
 };
 use nativescript_core::closure::Closure;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use nativescript_core::closure::{RegisterClosure, Registers};
 use nativescript_metadata::{MetaId, Type};
 use std::cell::Cell;
@@ -440,9 +440,9 @@ pub struct ClosureData {
     signature: Vec<Type>,
     ret_size: usize,
     /// per argument: (float register, register index), for register closures
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
     slots: Vec<(bool, u8)>,
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
     ret_float: bool,
     state: *const State,
     closure: Option<ClosureCode>,
@@ -455,7 +455,7 @@ pub struct ClosureData {
 
 enum ClosureCode {
     Ffi(Closure),
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     Registers(RegisterClosure),
 }
 
@@ -463,7 +463,7 @@ impl ClosureData {
     fn code(&self) -> usize {
         match &self.closure {
             Some(ClosureCode::Ffi(c)) => c.code as usize,
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             Some(ClosureCode::Registers(c)) => c.code as usize,
             None => 0,
         }
@@ -524,7 +524,7 @@ fn new_closure_data(
         handler,
     });
     let userdata = &mut *data as *mut ClosureData as *mut c_void;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if registers.is_some() {
         data.closure =
             RegisterClosure::new(register_trampoline, userdata).map(ClosureCode::Registers);
@@ -587,7 +587,7 @@ pub fn release_closures(st: &State, function: napi_value) -> usize {
 }
 
 /// Register closure entry: points libffi-style argument pointers at the saved registers.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 unsafe extern "C" fn register_trampoline(
     userdata: *mut c_void,
     regs: *mut Registers,
@@ -597,7 +597,7 @@ unsafe extern "C" fn register_trampoline(
     let regs = &mut *regs;
     regs.ret = [0; 2];
     regs.fret = [0.0; 2];
-    let mut args = [null_mut::<c_void>(); 14];
+    let mut args = [null_mut::<c_void>(); INT_REGS + FLOAT_REGS];
     for (i, &(float, k)) in data.slots.iter().enumerate() {
         args[i] = if float {
             &mut regs.floats[k as usize] as *mut f64 as *mut c_void

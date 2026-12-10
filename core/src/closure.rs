@@ -1,5 +1,5 @@
-//! C function pointers calling back into the host: libffi closures, and on x86_64
-//! register closures for signatures that fit in argument registers.
+//! C function pointers calling back into the host: libffi closures, and on x86_64 and
+//! AArch64 register closures for signatures that fit in argument registers.
 
 use crate::native::Native;
 use libffi::middle::{Cif, Type as FfiType};
@@ -62,11 +62,11 @@ impl Drop for Closure {
 /// Argument and return registers of a register closure call.
 #[repr(C)]
 pub struct Registers {
-    pub ints: [u64; 6],
-    pub floats: [f64; 8],
-    /// rax, rdx
+    pub ints: [u64; crate::call::INT_REGS],
+    pub floats: [f64; crate::call::FLOAT_REGS],
+    /// rax, rdx / x0, x1
     pub ret: [u64; 2],
-    /// xmm0, xmm1
+    /// xmm0, xmm1 / d0, d1
     pub fret: [f64; 2],
 }
 
@@ -74,19 +74,17 @@ pub struct Registers {
 /// stack arguments; writes the result into `Registers::ret` / `fret`.
 pub type RegisterHandler = unsafe extern "C" fn(*mut c_void, *mut Registers, *const u64);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub use registers::RegisterClosure;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod registers {
     use super::{RegisterHandler, Registers};
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::sync::Mutex;
 
-    const PAGE: usize = 4096;
     const STUB: usize = 32;
-    const STUBS: usize = PAGE / STUB;
     /// released stubs wait this long before reuse, so a call through a stale pointer
     /// aborts instead of reaching another callback
     const QUARANTINE: usize = 256;
@@ -107,7 +105,7 @@ mod registers {
     });
 
     /// Code pages of stubs, each followed by a data page: stub `i` loads data slot `i`
-    /// (a `Callee` pointer) into r10 and jumps to `entry`. Code pages are never
+    /// (a `Callee` pointer) into r10 / x16 and jumps to `entry`. Code pages are never
     /// writable once made executable; data pages hold no code pointers.
     struct Pool {
         fresh: Vec<usize>,
@@ -119,16 +117,85 @@ mod registers {
         released: VecDeque::new(),
     });
 
+    /// AArch64 kernels use 4, 16 or 64 KiB pages.
+    fn page() -> usize {
+        static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *PAGE.get_or_init(|| match unsafe { libc::sysconf(libc::_SC_PAGESIZE) } {
+            n if n > 0 => n as usize,
+            _ => 4096,
+        })
+    }
+
     fn slot(stub: usize) -> *mut usize {
-        (stub + PAGE) as *mut usize
+        (stub + page()) as *mut usize
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn stub(page: usize) -> [u8; STUB] {
+        let load = (page as i32 - 11).to_le_bytes();
+        let target = (entry as *const () as u64).to_le_bytes();
+        #[rustfmt::skip]
+        let stub: [u8; STUB] = [
+            0xf3, 0x0f, 0x1e, 0xfa, // endbr64
+            0x4c, 0x8b, 0x15, load[0], load[1], load[2], load[3], // mov r10, [rip + page - 11]
+            0x49, 0xbb, target[0], target[1], target[2], target[3], // movabs r11, entry
+            target[4], target[5], target[6], target[7],
+            0x41, 0xff, 0xe3, // jmp r11
+            0x0f, 0x0b, 0x0f, 0x0b, 0x0f, 0x0b, 0x0f, 0x0b, // ud2
+        ];
+        stub
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn stub(page: usize) -> [u8; STUB] {
+        let words: [u32; 6] = [
+            0xd503_245f,                                         // bti c
+            0x5800_0000 | (((page as u32 - 4) / 4) << 5) | 16,   // ldr x16, [pc + page - 4]
+            0x5800_0000 | ((16 / 4) << 5) | 17,                  // ldr x17, [pc + 16]
+            0xd61f_0220,                                         // br x17
+            0xd420_0000,                                         // brk #0
+            0xd420_0000,
+        ];
+        let mut stub = [0u8; STUB];
+        for (i, w) in words.iter().enumerate() {
+            stub[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        stub[24..].copy_from_slice(&(entry as *const () as u64).to_le_bytes());
+        stub
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn flush_icache(_: usize, _: usize) {}
+
+    /// Instructions written as data reach the instruction cache only once cleaned.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn flush_icache(start: usize, len: usize) {
+        use std::arch::asm;
+        let ctr: u64;
+        unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr) };
+        let dline = 4usize << ((ctr >> 16) & 0xf);
+        let iline = 4usize << (ctr & 0xf);
+        let mut a = start & !(dline - 1);
+        while a < start + len {
+            unsafe { asm!("dc cvau, {}", in(reg) a) };
+            a += dline;
+        }
+        unsafe { asm!("dsb ish") };
+        a = start & !(iline - 1);
+        while a < start + len {
+            unsafe { asm!("ic ivau, {}", in(reg) a) };
+            a += iline;
+        }
+        unsafe { asm!("dsb ish", "isb") };
     }
 
     /// Maps a code page plus its data page; `false` when executable memory is denied.
     fn map_page(pool: &mut Pool) -> bool {
+        let page = page();
         let base = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                2 * PAGE,
+                2 * page,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                 -1,
@@ -139,29 +206,21 @@ mod registers {
             return false;
         }
         let code = base as *mut u8;
-        let load = (PAGE as i32 - 11).to_le_bytes();
-        let target = (entry as *const () as u64).to_le_bytes();
-        #[rustfmt::skip]
-        let stub: [u8; STUB] = [
-            0xf3, 0x0f, 0x1e, 0xfa, // endbr64
-            0x4c, 0x8b, 0x15, load[0], load[1], load[2], load[3], // mov r10, [rip + PAGE - 11]
-            0x49, 0xbb, target[0], target[1], target[2], target[3], // movabs r11, entry
-            target[4], target[5], target[6], target[7],
-            0x41, 0xff, 0xe3, // jmp r11
-            0x0f, 0x0b, 0x0f, 0x0b, 0x0f, 0x0b, 0x0f, 0x0b, // ud2
-        ];
-        for i in 0..STUBS {
+        let stub = stub(page);
+        let stubs = page / STUB;
+        for i in 0..stubs {
             unsafe {
                 std::ptr::copy_nonoverlapping(stub.as_ptr(), code.add(i * STUB), STUB);
                 *slot(code as usize + i * STUB) = &RELEASED.0 as *const Callee as usize;
             }
         }
-        if unsafe { libc::mprotect(base, PAGE, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
-            unsafe { libc::munmap(base, 2 * PAGE) };
+        unsafe { flush_icache(code as usize, page) };
+        if unsafe { libc::mprotect(base, page, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
+            unsafe { libc::munmap(base, 2 * page) };
             return false;
         }
         pool.fresh
-            .extend((0..STUBS).rev().map(|i| code as usize + i * STUB));
+            .extend((0..stubs).rev().map(|i| code as usize + i * STUB));
         true
     }
 
@@ -214,6 +273,7 @@ mod registers {
 
     /// Saves the argument registers, calls `dispatch(r10, &registers, stack arguments)`
     /// and returns `Registers::ret` / `fret`.
+    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     unsafe extern "C" fn entry() {
         core::arch::naked_asm!(
@@ -249,7 +309,40 @@ mod registers {
         );
     }
 
+    /// [`entry`] for AArch64, the callee in x16.
+    #[cfg(target_arch = "aarch64")]
+    #[unsafe(naked)]
+    unsafe extern "C" fn entry() {
+        core::arch::naked_asm!(
+            "bti c",
+            "stp x29, x30, [sp, #-16]!",
+            "mov x29, sp",
+            "sub sp, sp, #160",
+            "stp x0, x1, [sp]",
+            "stp x2, x3, [sp, #16]",
+            "stp x4, x5, [sp, #32]",
+            "stp x6, x7, [sp, #48]",
+            "stp d0, d1, [sp, #64]",
+            "stp d2, d3, [sp, #80]",
+            "stp d4, d5, [sp, #96]",
+            "stp d6, d7, [sp, #112]",
+            "mov x0, x16",
+            "mov x1, sp",
+            "add x2, x29, #16",
+            "bl {dispatch}",
+            "ldp x0, x1, [sp, #128]",
+            "ldp d0, d1, [sp, #144]",
+            "mov sp, x29",
+            "ldp x29, x30, [sp], #16",
+            "ret",
+            dispatch = sym dispatch,
+        );
+    }
+
+    #[cfg(target_arch = "x86_64")]
     const _: () = assert!(std::mem::size_of::<Registers>() == 144);
+    #[cfg(target_arch = "aarch64")]
+    const _: () = assert!(std::mem::size_of::<Registers>() == 160);
 
     #[cfg(test)]
     mod tests {
@@ -277,6 +370,19 @@ mod registers {
                 unsafe { floats(1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.25) },
                 3.75
             );
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        #[test]
+        fn all_eight_int_registers() {
+            unsafe extern "C" fn last(_: *mut c_void, regs: *mut Registers, _: *const u64) {
+                let regs = unsafe { &mut *regs };
+                regs.ret[0] = regs.ints[6] * 10 + regs.ints[7];
+            }
+            let closure = RegisterClosure::new(last, std::ptr::null_mut()).unwrap();
+            type Eight = unsafe extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
+            let f: Eight = unsafe { std::mem::transmute(closure.code) };
+            assert_eq!(unsafe { f(1, 2, 3, 4, 5, 6, 7, 8) }, 78);
         }
 
         #[test]
