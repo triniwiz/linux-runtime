@@ -14,6 +14,8 @@ const EXTERNAL_VALUE: usize = 24;
 /// Internal field `i`'s tagged payload is at `EMBEDDER_FIELDS + i * EMBEDDER_FIELD_SIZE`,
 /// as V8's inline `Object::GetInternalField` reads it (v8-internal.h)
 const EMBEDDER_FIELDS: usize = 32;
+/// Words the owner field adds to an interop object, before its in-object properties.
+const OWNER_WORDS: usize = EMBEDDER_FIELD_SIZE / 8;
 const EMBEDDER_FIELD_SIZE: usize = 16;
 const ODDBALL_TYPE: u16 = 0x83;
 const FIRST_NONSTRING_TYPE: u16 = 0x80;
@@ -199,15 +201,26 @@ impl Layout {
     #[inline(always)]
     unsafe fn reference_storage(&self, w: usize, m: usize) -> Option<usize> {
         unsafe {
-            let pointer_map = map(*self.pointer_proto);
-            let same_layout = self.other_maps
-                && field::<u16>(m, MAP_INSTANCE_TYPE) == field::<u16>(pointer_map, MAP_INSTANCE_TYPE)
-                && field::<u8>(m, MAP_INOBJECT_START) == field::<u8>(pointer_map, MAP_INOBJECT_START);
-            if !same_layout || interop_kind(w) != crate::handles::Kind::Reference as u32 {
+            if !self.interop_layout(m) || interop_kind(w) != crate::handles::Kind::Reference as u32 {
                 return None;
             }
             let address = interop_field_address(w);
             (address != 0).then_some(address)
+        }
+    }
+
+    /// Whether map `m` is one of interop objects (`handles` fields), with or without
+    /// the owner field.
+    #[inline(always)]
+    unsafe fn interop_layout(&self, m: usize) -> bool {
+        unsafe {
+            let pointer_map = map(*self.pointer_proto);
+            if !self.other_maps || field::<u16>(m, MAP_INSTANCE_TYPE) != field::<u16>(pointer_map, MAP_INSTANCE_TYPE) {
+                return false;
+            }
+            let start = field::<u8>(m, MAP_INOBJECT_START);
+            let pointer = field::<u8>(pointer_map, MAP_INOBJECT_START);
+            start == pointer || start as usize == pointer as usize + OWNER_WORDS
         }
     }
 
@@ -221,10 +234,7 @@ impl Layout {
             }
             // GObjects are interop.Pointers and struct views with their class's prototype:
             // the same embedder fields, in other maps
-            if self.other_maps
-                && field::<u16>(m, MAP_INSTANCE_TYPE) == field::<u16>(pointer_map, MAP_INSTANCE_TYPE)
-                && field::<u8>(m, MAP_INOBJECT_START) == field::<u8>(pointer_map, MAP_INOBJECT_START)
-            {
+            if self.interop_layout(m) {
                 let kind = interop_kind(w);
                 if kind == crate::handles::Kind::Pointer as u32 || kind == crate::handles::Kind::Struct as u32 {
                     return Some(interop_field_address(w));
@@ -255,6 +265,12 @@ impl Layout {
         self.callback_info
     }
 
+    /// Whether interop objects with other prototypes (GObjects, owned Pointers) take
+    /// the raw paths.
+    pub fn other_maps(&self) -> bool {
+        self.other_maps
+    }
+
     #[inline(always)]
     pub fn null_word(&self) -> usize {
         self.null
@@ -269,11 +285,12 @@ impl Layout {
         }
     }
 
-    /// Checks the layout against the V8 API. `pointer` makes an interop.Pointer.
+    /// Checks the layout against the V8 API. `pointer` makes an interop.Pointer, with
+    /// an owner when asked.
     pub fn probe<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         pointer_proto: *const usize,
-        pointer: impl Fn(&mut v8::PinScope<'s, '_>, usize) -> Option<v8::Local<'s, v8::Object>>,
+        pointer: impl Fn(&mut v8::PinScope<'s, '_>, usize, bool) -> Option<v8::Local<'s, v8::Object>>,
     ) -> Option<Layout> {
         if cfg!(not(target_pointer_width = "64")) || pointer_proto.is_null() {
             return None;
@@ -340,7 +357,7 @@ impl Layout {
             return None;
         }
         for address in [0x7f12_3456_7890usize, 0x10] {
-            let p = pointer(scope, address)?;
+            let p = pointer(scope, address, false)?;
             match layout.classify(p.into()) {
                 Value::Pointer(a) if a == address => {}
                 _ => return None,
@@ -355,12 +372,15 @@ impl Layout {
         }
         layout.other_maps = true;
         layout.other_maps = (|| {
-            let p = pointer(scope, 0x7f12_3456_7890)?;
+            let p = pointer(scope, 0x7f12_3456_7890, false)?;
+            let owned = pointer(scope, 0x7f12_3456_7891, true)?;
             let proto = v8::Object::new(scope);
             p.set_prototype(scope, proto.into())?;
+            owned.set_prototype(scope, proto.into())?;
             let plain = v8::Object::new(scope);
             plain.set_prototype(scope, proto.into())?;
             (matches!(layout.classify(p.into()), Value::Pointer(0x7f12_3456_7890))
+                && matches!(layout.classify(owned.into()), Value::Pointer(0x7f12_3456_7891))
                 && matches!(layout.classify(plain.into()), Value::Other))
             .then_some(())
         })()

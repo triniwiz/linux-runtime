@@ -5,6 +5,9 @@
 use crate::tagged;
 
 pub const FIELDS: usize = 4;
+/// Pointers without an owner leave out field 3: each embedder field takes 16 bytes,
+/// copied whenever one is made (two per call of a C callback taking pointers).
+pub const POINTER_FIELDS: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -55,13 +58,14 @@ pub fn of(v: v8::Local<v8::Value>) -> Option<(v8::Local<v8::Object>, Kind)> {
         return None;
     }
     let o = v8::Local::<v8::Object>::try_from(v).ok()?;
-    if o.internal_field_count() != FIELDS {
+    let fields = o.internal_field_count();
+    if fields != FIELDS && fields != POINTER_FIELDS {
         return None;
     }
     let kind = match get(o, 0) & 3 {
         1 => Kind::Pointer,
-        2 => Kind::Reference,
-        3 => Kind::Struct,
+        2 if fields == FIELDS => Kind::Reference,
+        3 if fields == FIELDS => Kind::Struct,
         _ => return None,
     };
     Some((o, kind))
@@ -82,8 +86,12 @@ pub fn init<'s>(
 ) {
     set(o, 0, kind as u32 | type_bits(type_index));
     set_address(o, address);
-    let owner = owner.unwrap_or_else(|| v8::undefined(scope).into());
-    o.set_internal_field(3, owner.into());
+    if o.internal_field_count() == FIELDS {
+        let owner = owner.unwrap_or_else(|| v8::undefined(scope).into());
+        o.set_internal_field(3, owner.into());
+    } else {
+        debug_assert!(owner.is_none(), "an owner needs a pointer with {FIELDS} fields");
+    }
 }
 
 #[inline]
@@ -125,12 +133,16 @@ pub fn owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     o: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    if o.internal_field_count() != FIELDS {
+        return None;
+    }
     let data = o.get_internal_field(scope, 3)?;
     let v = v8::Local::<v8::Value>::try_from(data).ok()?;
     (!v.is_undefined()).then_some(v)
 }
 
 pub fn set_owner<'s>(o: v8::Local<'s, v8::Object>, owner: v8::Local<'s, v8::Value>) {
+    debug_assert_eq!(o.internal_field_count(), FIELDS);
     o.set_internal_field(3, owner.into());
 }
 
@@ -173,6 +185,8 @@ pub struct Factory {
     proto_slot: *const v8::Object,
     kind: Kind,
     type_index: Option<u32>,
+    /// prototype of instances made from the template, when not the template's
+    instance_proto: Option<v8::Global<v8::Object>>,
 }
 
 impl Factory {
@@ -200,7 +214,17 @@ impl Factory {
             proto_slot,
             kind,
             type_index,
+            instance_proto: None,
         }
+    }
+
+    /// Gives the instances `proto` as their prototype.
+    pub fn set_prototype<'s>(&mut self, scope: &mut v8::PinScope<'s, '_>, proto: v8::Local<'s, v8::Object>) {
+        if let Some(p) = &self._prototype {
+            // copies take the prototype instance's map
+            v8::Local::new(scope, p).set_prototype(scope, proto.into());
+        }
+        self.instance_proto = Some(v8::Global::new(scope, proto));
     }
 
     /// Handle slot of the prototype instance (null without one).
@@ -243,6 +267,10 @@ impl Factory {
             return Some(o);
         }
         let o = v8::Local::new(scope, &self.template).new_instance(scope)?;
+        if let Some(proto) = &self.instance_proto {
+            let proto = v8::Local::new(scope, proto);
+            o.set_prototype(scope, proto.into());
+        }
         init(scope, o, self.kind, address, self.type_index, owner);
         Some(o)
     }
