@@ -118,7 +118,7 @@ pub fn method_function<'s>(
     let callback: v8::FunctionCallback = unsafe { std::mem::transmute(entry) };
     let builder = v8::FunctionTemplate::builder_raw(callback).data(data.into());
     let template = match crate::fast::method_overload(&function) {
-        Some(fast) => builder.build_fast(scope, &[fast]),
+        Some(fast) => builder.build_fast(scope, fast),
         None => builder.build(scope),
     };
     let f = template.get_function(scope).ok_or("failed to create function")?;
@@ -154,7 +154,7 @@ fn resolve<'s>(
             let callback: v8::FunctionCallback = unsafe { std::mem::transmute(entry) };
             let builder = v8::FunctionTemplate::builder_raw(callback).data(data.into());
             let template = match crate::fast::overload(&function) {
-                Some(fast) => builder.build_fast(scope, &[fast]),
+                Some(fast) => builder.build_fast(scope, fast),
                 None => builder.build(scope),
             };
             let f = template

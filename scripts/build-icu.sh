@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds libnativescript_icu.so, the content of @nativescript/linux-icu: ICU's common data
-# (icudtl.dat from the icudtl crate, the ICU 77 drop-in for deno_core_icudata, with current
-# IANA time zones) in a data-only shared library (icu/icu.S). The V8 runtimes load it from the
+# (icu/icudtl.dat, ICU 78 with current IANA time zones; see icu/README.md) in a data-only
+# shared library (icu/icu.S). The V8 runtimes load it from the
 # app's lib/ at startup; see core/src/icu.rs.
 #
 # Usage: scripts/build-icu.sh [out dir, default target/icu] [x64|arm64 ...]   default: the host's
@@ -21,14 +21,8 @@ esac
 ARCHES=("$@")
 [ ${#ARCHES[@]} -gt 0 ] || ARCHES=("$HOST")
 
-# The data ships in the icudtl crate (a workspace dependency, so its version is locked; it is
-# only reachable through the embed-icu feature, so metadata needs that on).
-CRATE="$(cargo metadata --format-version 1 --features nativescript-runtime/embed-icu | python3 -c '
-import json, os, sys
-pkg = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == "icudtl")
-print(os.path.dirname(pkg["manifest_path"]))')"
-DAT="$CRATE/src/icudtl.dat"
-[ -f "$DAT" ] || { echo "no icudtl.dat in $CRATE" >&2; exit 1; }
+DAT="$PWD/icu/icudtl.dat"
+[ -f "$DAT" ] || { echo "no $DAT" >&2; exit 1; }
 # ICU names its common data icudt<major>l (l: little endian, like x64 and arm64)
 MAJOR="$(LC_ALL=C grep -a -o -m1 'icudt[0-9]*l' "$DAT" | awk 'NR == 1 { gsub(/[^0-9]/, ""); print }')"
 [ -n "$MAJOR" ] || { echo "can't read the ICU version of $DAT" >&2; exit 1; }

@@ -100,8 +100,8 @@ NS_ICU_LIBRARY=$PWD/target/icu/$( [ "$(uname -m)" = x86_64 ] && echo x64 || echo
   ./target/release/ns-linux -e "console.log(new Intl.NumberFormat('de-DE').format(1234.5))"
 ```
 
-The library is data only (no code, no libc). It holds the `icudtl` crate's ICU 77 data, a drop-in
-for Deno's `deno_core_icudata` with current IANA time zones. The script builds any architecture
+The library is data only (no code, no libc). It holds `icu/icudtl.dat`: Chromium's ICU 78 data
+with current IANA time zones (see [icu/README.md](icu/README.md)). The script builds any architecture
 from any host with clang and lld. To bundle the data into the executable instead, build with
 `--features nativescript-runtime/embed-icu` (or `nativescript-v8/embed-icu`).
 

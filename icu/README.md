@@ -20,13 +20,20 @@ The default locale follows the environment (`LC_ALL`, `LC_MESSAGES`, `LANG`), as
 
 ## What's inside
 
-Chromium's `icudtl.dat` for ICU 77.1, with current IANA time zone data, from the
-[`icudtl`](https://crates.io/crates/icudtl) crate (a drop-in for Deno's `deno_core_icudata`).
-It's wrapped in a data-only shared library (no code), built by `scripts/build-icu.sh` in the
-runtime repository. The ICU major version must match the runtime's V8, and the runtime checks
-it.
+`icudtl.dat`: Chromium's ICU 78.2 data (the copy rusty_v8 158 builds against), with the time
+zone resources `zoneinfo64`, `timezoneTypes` and `windowsZones` replaced by Unicode's builds for
+IANA tzdata 2026f. Every other item is Chromium's, byte for byte. It's wrapped in a data-only
+shared library (no code), built by `scripts/build-icu.sh` in the runtime repository. The ICU
+major version must match the runtime's V8, and the runtime checks it.
+
+To regenerate it (a new tzdata release, or a V8 with a new ICU major), use the generator in
+[convex/icudtl](https://github.com/convex/icudtl) (`cargo xtask generate`) with its base
+replaced by `common/icudtl.dat` from the
+[Chromium ICU](https://chromium.googlesource.com/chromium/deps/icu) commit that rusty_v8's
+`third_party/icu` points at, and copy its `src/icudtl.dat` here. The 2026f data came from
+Chromium ICU `2a51536dfb3b448bdf3dae70c782ea2879c90904` (rusty_v8 v158.1.0).
 
 ## Licenses
 
-ICU data: Unicode License v3 (`LICENSE-ICU`). The `icudtl` crate's tooling: MIT
-(`LICENSE-MIT`).
+ICU data: Unicode License v3 and the third-party licenses in `LICENSE-ICU` (Chromium ICU's
+`LICENSE`).

@@ -302,7 +302,7 @@ unsafe extern "C" fn fast_set_float(
     }
 }
 
-fn fast_getter(f: &FieldAccess) -> Option<FastFunction> {
+fn fast_getter(f: &FieldAccess) -> Option<&'static [FastFunction]> {
     let (ret, address) = match f.get {
         ValueKind::Bool => (CType::Bool, fast_get_int as *const c_void),
         ValueKind::I8 | ValueKind::U8 | ValueKind::I16 | ValueKind::U16 | ValueKind::I32 => {
@@ -312,10 +312,10 @@ fn fast_getter(f: &FieldAccess) -> Option<FastFunction> {
         ValueKind::F32 | ValueKind::F64 => (CType::Float64, fast_get_float as *const c_void),
         _ => return None,
     };
-    Some(FastFunction::new(address, fast::info(&[], ret)))
+    Some(fast::overloads(address, fast::info(&[], ret)))
 }
 
-fn fast_setter(f: &FieldAccess) -> Option<FastFunction> {
+fn fast_setter(f: &FieldAccess) -> Option<&'static [FastFunction]> {
     let address = match f.set {
         ValueKind::F32 | ValueKind::F64 => fast_set_float as *const c_void,
         k if scalar(k) => fast_set_int as *const c_void,
@@ -327,7 +327,7 @@ fn fast_setter(f: &FieldAccess) -> Option<FastFunction> {
     } else {
         ValueKind::Pointer
     };
-    Some(FastFunction::new(address, fast::info(&[arg], CType::Void)))
+    Some(fast::overloads(address, fast::info(&[arg], CType::Void)))
 }
 
 fn to_json<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
@@ -393,12 +393,12 @@ fn factory(
         let data = v8::External::new(scope, &*f as *const FieldAccess as *mut c_void);
         let getter = v8::FunctionTemplate::builder_raw(get_callback).data(data.into());
         let getter = match fast_getter(&f) {
-            Some(fast) => getter.build_fast(scope, &[fast]),
+            Some(fast) => getter.build_fast(scope, fast),
             None => getter.build(scope),
         };
         let setter = v8::FunctionTemplate::builder_raw(set_callback).data(data.into());
         let setter = match fast_setter(&f) {
-            Some(fast) => setter.build_fast(scope, &[fast]),
+            Some(fast) => setter.build_fast(scope, fast),
             None => setter.build(scope),
         };
         let key = v8::String::new(scope, &field.name).unwrap();

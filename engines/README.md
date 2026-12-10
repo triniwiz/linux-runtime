@@ -9,7 +9,7 @@ binary with the same command line as `ns-linux`.
 | Crate | Binary | npm | Engine | Node-API |
 |---|---|---|---|---|
 | `quickjs` | `ns-linux-quickjs` | `@nativescript/linux-quickjs` | quickjs-ng, vendored | napi-android shim |
-| `v8` | `ns-linux-v8` | `@nativescript/linux-v8` | rusty_v8 (V8 14.7), as the V8 runtime | napi-android shim (g++ / libstdc++) |
+| `v8` | `ns-linux-v8` | `@nativescript/linux-v8` | rusty_v8 (V8 15.8), as the V8 runtime | napi-android shim (g++ / libstdc++) |
 | `jsc` | `ns-linux-jsc` | `@nativescript/linux-jsc` | system WebKitGTK `libjavascriptcoregtk` | napi-android shim over the JSC C API |
 | `hermes` | `ns-linux-hermes` | `@nativescript/linux-hermes` | microsoft/hermes-windows, built by `hermes/build-hermes.sh` | hermes-windows' own |
 

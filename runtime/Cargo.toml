@@ -9,7 +9,6 @@ license.workspace = true
 nativescript-metadata.workspace = true
 nativescript-core.workspace = true
 v8.workspace = true
-icudtl = { workspace = true, optional = true }
 libffi.workspace = true
 libc.workspace = true
 serde_json = "1"
@@ -20,4 +19,4 @@ tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 [features]
 # Bundles ICU's data (~10.8 MB) into the runtime instead of taking it from
 # @nativescript/linux-icu (lib/libnativescript_icu.so) at startup.
-embed-icu = ["dep:icudtl"]
+embed-icu = ["nativescript-core/embed-icu"]

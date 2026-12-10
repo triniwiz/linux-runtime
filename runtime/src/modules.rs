@@ -497,7 +497,7 @@ fn require_with<'s>(
             if unevaluated && module.is_graph_async() {
                 match pump {
                     None => return Err(Some(tla_refusal(path))),
-                    Some(_) if scope.get_current_context().get_microtask_queue().is_running_microtasks() => {
+                    Some(_) if scope.get_current_context().get_microtask_queue().is_some_and(|q| q.is_running_microtasks()) => {
                         return Err(Some(format!(
                             "createPumpingRequire cannot settle module graph '{}' from inside a microtask (after an await or inside a promise callback): the event loop cannot be pumped re-entrantly. Call it from a task context, or use import().",
                             path.display()

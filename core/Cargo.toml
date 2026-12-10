@@ -18,5 +18,9 @@ ring = "0.17"
 name = "ns-bundle"
 path = "src/bin/ns-bundle.rs"
 
+[features]
+# Builds icu/icudtl.dat (~10.8 MB) in as `icu::EMBEDDED`; see the engines' `embed-icu`.
+embed-icu = []
+
 [build-dependencies]
 pkg-config = "0.3"
