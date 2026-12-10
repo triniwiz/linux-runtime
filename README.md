@@ -27,7 +27,7 @@ qsort(nums, nums.length, 4, (a, b) => int(a) - int(b)); // JS function as a C ca
 | [`napi/`](napi), [`engines/`](engines) | The same runtime over Node-API, on QuickJS, V8, JavaScriptCore and Hermes ([engines/README.md](engines/README.md)) |
 | [`icu/`](icu) | `@nativescript/linux-icu`: ICU's data for `Intl` in the V8 runtimes, built by `scripts/build-icu.sh` ([icu/README.md](icu/README.md)) |
 | [`linux-napi/`](linux-napi) | `@nativescript/linux-napi`: the C interop as a Node.js addon, with GTK 4 and GTK 3 metadata ([linux-napi/README.md](linux-napi/README.md)) |
-| [`npm/`](npm) | Package template and typings for the npm packages |
+| [`npm/`](npm) | Package template, README and typings for the runtime npm packages |
 | [`tests/conformance/`](tests/conformance) | Scripts every runtime has to pass |
 | [`examples/`](examples) | Small scripts, a GTK demo and benchmarks |
 
@@ -127,7 +127,8 @@ They are still `interop.Pointer`s and pass to C functions as before. Methods com
 first parameter is the class's struct, and from the interfaces the class implements. A property has
 a getter if it's readable and a setter if it's writable after construction, so writing a read-only
 one throws in strict mode; when the class has a matching C getter or setter (`gtk_widget_get_opacity`
-for `opacity`), the property uses it. A JS object
+for `opacity`), or the interface the property comes from has one (`GtkEntry`'s `text` uses
+`gtk_editable_get_text`), the property uses it. A JS object
 holds a reference on its GObject: a floating reference (a new widget) becomes its own, otherwise it
 takes one. C headers don't say who owns a result, so a function that returns a new reference
 (`transfer full`) leaves the caller's reference to release, as in C. `gpointer` results stay

@@ -94,6 +94,15 @@ pack() {
     if [ "$id" = hermes ]; then
         install -m 755 target/release/hermesc "$out/framework/tools/$ARCH/"
     fi
+    local on
+    case $name in
+        linux) on="V8" ;;
+        linux-v8) on="V8 over Node-API" ;;
+        linux-quickjs) on="QuickJS over Node-API" ;;
+        linux-jsc) on="JavaScriptCore over Node-API" ;;
+        linux-hermes) on="Hermes over Node-API" ;;
+    esac
+    sed -e "s|__NAME__|$name|g" -e "s|__ENGINE__|$on|g" npm/README.md > "$out/README.md"
     cat > "$out/package.json" <<JSON
 {
   "name": "@nativescript/$name",
@@ -102,7 +111,7 @@ pack() {
   "license": "Apache-2.0",
   "repository": "github:NativeScript/linux",
   "keywords": ["NativeScript", "Linux", "GTK"],
-  "files": ["framework"],
+  "files": ["framework", "README.md"],
   "nativescript": { "runtime": "linux", "engine": "$id" }
 }
 JSON
