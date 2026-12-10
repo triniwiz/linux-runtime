@@ -85,6 +85,17 @@ struct GSignalQuery {
 }
 
 pub type ToggleNotify = unsafe extern "C" fn(gpointer, gpointer, i32);
+/// GClosureMarshal: (closure, return value, n params, params, invocation hint, marshal data)
+pub type Marshal = unsafe extern "C" fn(gpointer, *mut GValue, u32, *const GValue, gpointer, gpointer);
+pub type ClosureNotify = unsafe extern "C" fn(gpointer, gpointer);
+
+#[repr(C)]
+struct GClosure {
+    flags: u32,
+    marshal: gpointer,
+    data: gpointer,
+    notifiers: gpointer,
+}
 
 #[link(name = "gobject-2.0")]
 extern "C" {
@@ -127,6 +138,10 @@ extern "C" {
     ) -> u32;
     fn g_signal_parse_name(detailed: *const c_char, itype: GType, id: *mut u32, detail: *mut u32, force: i32) -> i32;
     fn g_signal_query(id: u32, query: *mut GSignalQuery);
+    fn g_closure_new_simple(size: u32, data: gpointer) -> gpointer;
+    fn g_closure_set_marshal(closure: gpointer, marshal: Marshal);
+    fn g_closure_add_finalize_notifier(closure: gpointer, data: gpointer, notify: ClosureNotify);
+    fn g_signal_connect_closure_by_id(instance: gpointer, id: u32, detail: u32, closure: gpointer, after: i32) -> u64;
     fn g_signal_emitv(params: *const GValue, id: u32, detail: u32, ret: *mut GValue);
     pub fn g_object_new_with_properties(
         type_: GType,
@@ -548,11 +563,41 @@ pub struct SignalInfo {
     pub params: Vec<GType>,
 }
 
-pub fn signal_info(gtype: GType, detailed: &CStr) -> Option<SignalInfo> {
+/// (signal id, detail quark) of a signal name with an optional `::detail`.
+pub fn parse_signal(gtype: GType, detailed: &CStr) -> Option<(u32, u32)> {
     let (mut id, mut detail) = (0u32, 0u32);
-    if unsafe { g_signal_parse_name(detailed.as_ptr(), gtype, &mut id, &mut detail, 1) } == 0 {
-        return None;
+    (unsafe { g_signal_parse_name(detailed.as_ptr(), gtype, &mut id, &mut detail, 1) } != 0).then_some((id, detail))
+}
+
+/// Connects a GClosure whose `data` is `data`, called through `marshal` with the
+/// signal's GValues; `notify` runs when GLib finalizes it.
+pub fn connect_closure(
+    instance: usize,
+    (id, detail): (u32, u32),
+    marshal: Marshal,
+    data: usize,
+    notify: ClosureNotify,
+    notify_data: usize,
+    after: bool,
+) -> u64 {
+    unsafe {
+        let closure = g_closure_new_simple(std::mem::size_of::<GClosure>() as u32, data as gpointer);
+        g_closure_set_marshal(closure, marshal);
+        g_closure_add_finalize_notifier(closure, notify_data as gpointer, notify);
+        g_signal_connect_closure_by_id(instance as gpointer, id, detail, closure, after as i32)
     }
+}
+
+/// The `data` of a closure made by [`connect_closure`].
+///
+/// # Safety
+/// `closure` is a GClosure.
+pub unsafe fn closure_data(closure: gpointer) -> usize {
+    unsafe { (*(closure as *const GClosure)).data as usize }
+}
+
+pub fn signal_info(gtype: GType, detailed: &CStr) -> Option<SignalInfo> {
+    let (id, detail) = parse_signal(gtype, detailed)?;
     let mut q = GSignalQuery {
         signal_id: 0,
         signal_name: std::ptr::null(),

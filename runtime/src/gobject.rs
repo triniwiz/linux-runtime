@@ -788,6 +788,19 @@ pub fn to_js<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State, v: Val) -> v8::Lo
     }
 }
 
+/// A signal argument as handlers have always had it: gbooleans as the C int they are,
+/// values of fundamental types GLib doesn't know (GdkEvent) as Pointers.
+///
+/// # Safety
+/// `value` is an initialized GValue.
+pub unsafe fn signal_arg<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State, value: *const GValue) -> v8::Local<'s, v8::Value> {
+    match unsafe { gobj::read(value) } {
+        Val::Bool(b) => v8::Integer::new(scope, b as i32).into(),
+        Val::None if unsafe { (*value).g_type } != 0 => to_js(scope, st, Val::Pointer(unsafe { (*value).data[0] } as usize)),
+        v => to_js(scope, st, v),
+    }
+}
+
 fn str_arg<'s>(scope: &mut v8::PinScope<'s, '_>, o: v8::Local<'s, v8::Object>, key: &str) -> Option<v8::Local<'s, v8::Value>> {
     let k = v8::String::new(scope, key)?;
     o.get(scope, k.into())
@@ -1017,32 +1030,39 @@ fn handlers<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Obje
     })
 }
 
-/// `natives.gobjectHandler(function, { returns, args }, instance)`: [callback, notify,
-/// notify data] for a GClosure of its own, freed with it.
-fn handler<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
+/// `natives.gobjectConnect(instance, detailedSignal, handler, data, after)`: the handler id.
+fn connect<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
     let st = state(scope);
-    let Ok(function) = v8::Local::<v8::Function>::try_from(args.get(0)) else {
+    let instance = match address_of(scope, args.get(0)) {
+        Ok(a) if a != 0 => a,
+        _ => return throw_error(scope, "expected a GObject"),
+    };
+    let Ok(function) = v8::Local::<v8::Function>::try_from(args.get(2)) else {
         return throw_error(scope, "expected a function");
     };
-    // the instance's JS object holds the handler, as GLib's closure would hold a C one:
-    // a handler capturing its own instance is then collected along with it
-    let instance = interop::pointer_address(scope, args.get(2)).unwrap_or(0);
-    let owner = if instance == 0 { None } else { wrap(scope, &st, instance, false) };
-    let made = interop::signature_from_spec(scope, &st, args.get(1))
-        .and_then(|signature| crate::ffi::handler_closure(scope, &st, function, &signature, owner.is_some()));
-    let (code, closure) = match made {
-        Ok(m) => m,
+    let detailed = args.get(1).to_rust_string_lossy(scope);
+    let signal = CString::new(detailed.as_str()).ok().and_then(|name| gobj::parse_signal(gobj::instance_type(instance), &name));
+    let Some(signal) = signal else {
+        let name = detailed.split("::").next().unwrap_or_default();
+        return throw_error(scope, &format!("unknown signal '{name}'"));
+    };
+    let user_data = match address_of(scope, args.get(3)) {
+        Ok(a) => a,
         Err(e) => return throw_error(scope, &e),
     };
+    let after = args.get(4).boolean_value(scope);
+    // the instance's JS object holds the handler, as GLib's closure would hold a C one:
+    // a handler capturing its own instance is then collected along with it
+    let owner = wrap(scope, &st, instance, false);
+    let closure = crate::ffi::marshal_handler(scope, &st, function, user_data, owner.is_some());
     if let Some(map) = owner.and_then(|o| handlers(scope, o, true)) {
         let key = v8::Number::new(scope, closure as f64);
         map.set(scope, key.into(), function.into());
     }
-    let instance = if owner.is_some() { instance } else { 0 };
-    let notify = Box::into_raw(Box::new(HandlerNotify { host: host(&st), closure, instance }));
-    let items = [code, handler_finalized as *const () as usize, notify as usize]
-        .map(|a| -> v8::Local<v8::Value> { interop::new_pointer(scope, &st, a, None).into() });
-    rv.set(v8::Array::new_with_elements(scope, &items).into());
+    let instance_ref = if owner.is_some() { instance } else { 0 };
+    let notify = Box::into_raw(Box::new(HandlerNotify { host: host(&st), closure, instance: instance_ref }));
+    let id = gobj::connect_closure(instance, signal, crate::ffi::handler_marshal, closure, handler_finalized, notify as usize, after);
+    rv.set(v8::Number::new(scope, id as f64).into());
 }
 
 /// `natives.gobjectMethods(typeName)`: [[method, function], ...]
@@ -1170,9 +1190,6 @@ pub fn install<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, v8::
     let f = v8::Function::new(scope, pointer_type).unwrap();
     let k = v8::String::new(scope, "gobjectPointerType").unwrap();
     natives.set(scope, k.into(), f.into());
-    let f = v8::Function::new(scope, handler).unwrap();
-    let k = v8::String::new(scope, "gobjectHandler").unwrap();
-    natives.set(scope, k.into(), f.into());
     for (name, f) in [
         ("gobjectMethods", v8::Function::new(scope, methods)),
         ("gobjectMethod", v8::Function::new(scope, method)),
@@ -1180,6 +1197,7 @@ pub fn install<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, v8::
         ("gobjectInterfaces", v8::Function::new(scope, interfaces)),
         ("gobjectGet", v8::Function::new(scope, get_prop)),
         ("gobjectSet", v8::Function::new(scope, set_prop)),
+        ("gobjectConnect", v8::Function::new(scope, connect)),
     ] {
         let k = v8::String::new(scope, name).unwrap();
         natives.set(scope, k.into(), f.unwrap().into());
