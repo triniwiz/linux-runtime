@@ -43,6 +43,13 @@ fn run(source: &str) {
 }
 
 #[test]
+fn fast_paths_match_the_v8_layout() {
+    let Some(rt) = runtime() else { return };
+    // a V8 update that moves the fields read in place turns them all off
+    assert!(rt.fast_paths(), "the V8 value layout probe failed: update runtime/src/tagged.rs");
+}
+
+#[test]
 fn primitives_and_strings() {
     run(r#"
       eq(strlen("hello"), 5, "strlen");

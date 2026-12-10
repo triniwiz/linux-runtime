@@ -11,7 +11,10 @@ const MAP_INSTANCE_TYPE: usize = 12;
 const MAP_INOBJECT_START: usize = 9;
 const HEAP_NUMBER_VALUE: usize = 8;
 const EXTERNAL_VALUE: usize = 24;
+/// Internal field `i`'s tagged payload is at `EMBEDDER_FIELDS + i * EMBEDDER_FIELD_SIZE`,
+/// as V8's inline `Object::GetInternalField` reads it (v8-internal.h)
 const EMBEDDER_FIELDS: usize = 32;
+const EMBEDDER_FIELD_SIZE: usize = 16;
 const ODDBALL_TYPE: u16 = 0x83;
 const FIRST_NONSTRING_TYPE: u16 = 0x80;
 const STRING_REPRESENTATION: u16 = 0x7;
@@ -64,6 +67,21 @@ fn smi(w: usize) -> i32 {
 #[inline(always)]
 fn smi_word(v: i32) -> usize {
     ((v as i64) << 32) as usize
+}
+
+#[inline(always)]
+pub fn smi_value_word(v: u32) -> usize {
+    smi_word(v as i32)
+}
+
+/// Value of a field written by [`smi_value_word`]; 0 for one never written (undefined).
+#[inline(always)]
+pub fn smi_value(w: usize) -> u32 {
+    if is_smi(w) {
+        smi(w) as u32
+    } else {
+        0
+    }
 }
 
 #[inline(always)]
@@ -154,7 +172,7 @@ impl Layout {
         if is_smi(w) || proto_slot.is_null() {
             return None;
         }
-        unsafe { (map(w) == map(*proto_slot)).then(|| field::<usize>(w, EMBEDDER_FIELDS + 8) >> 1) }
+        unsafe { (map(w) == map(*proto_slot)).then(|| interop_field_address(w)) }
     }
 
     /// Address passed for null, undefined, an interop.Pointer or struct view, or a
@@ -185,10 +203,10 @@ impl Layout {
             let same_layout = self.other_maps
                 && field::<u16>(m, MAP_INSTANCE_TYPE) == field::<u16>(pointer_map, MAP_INSTANCE_TYPE)
                 && field::<u8>(m, MAP_INOBJECT_START) == field::<u8>(pointer_map, MAP_INOBJECT_START);
-            if !same_layout || field::<usize>(w, EMBEDDER_FIELDS) >> 1 != crate::handles::Kind::Reference as usize {
+            if !same_layout || interop_kind(w) != crate::handles::Kind::Reference as u32 {
                 return None;
             }
-            let address = field::<usize>(w, EMBEDDER_FIELDS + 8) >> 1;
+            let address = interop_field_address(w);
             (address != 0).then_some(address)
         }
     }
@@ -199,7 +217,7 @@ impl Layout {
         unsafe {
             let pointer_map = map(*self.pointer_proto);
             if m == pointer_map {
-                return Some(field::<usize>(w, EMBEDDER_FIELDS + 8) >> 1);
+                return Some(interop_field_address(w));
             }
             // GObjects are interop.Pointers and struct views with their class's prototype:
             // the same embedder fields, in other maps
@@ -207,9 +225,9 @@ impl Layout {
                 && field::<u16>(m, MAP_INSTANCE_TYPE) == field::<u16>(pointer_map, MAP_INSTANCE_TYPE)
                 && field::<u8>(m, MAP_INOBJECT_START) == field::<u8>(pointer_map, MAP_INOBJECT_START)
             {
-                let kind = field::<usize>(w, EMBEDDER_FIELDS) >> 1;
-                if kind == crate::handles::Kind::Pointer as usize || kind == crate::handles::Kind::Struct as usize {
-                    return Some(field::<usize>(w, EMBEDDER_FIELDS + 8) >> 1);
+                let kind = interop_kind(w);
+                if kind == crate::handles::Kind::Pointer as u32 || kind == crate::handles::Kind::Struct as u32 {
+                    return Some(interop_field_address(w));
                 }
             }
             None
@@ -327,9 +345,11 @@ impl Layout {
                 Value::Pointer(a) if a == address => {}
                 _ => return None,
             }
-            unsafe { set_object_field(&p, 1, address + 2) };
-            let read = unsafe { p.get_aligned_pointer_from_internal_field(1, 0) } as usize >> 1;
-            if read != address + 2 {
+            unsafe { set_object_address(&p, address + 2) };
+            let read = unsafe {
+                crate::handles::api_field(&p, 1) as u64 | (crate::handles::api_field(&p, 2) as u64) << 32
+            };
+            if read != (address + 2) as u64 {
                 return None;
             }
         }
@@ -350,6 +370,7 @@ impl Layout {
             return None;
         }
         RAW_EXTERNALS.store(true, Ordering::Relaxed);
+        RAW_FIELDS.store(true, Ordering::Relaxed);
         let callback_info = probe_callback_info(scope);
         Some(Layout {
             callback_info,
@@ -358,8 +379,15 @@ impl Layout {
     }
 }
 
-/// Externals don't depend on the isolate: set by the first successful probe.
+/// Externals and internal fields don't depend on the isolate: set by the first
+/// successful probe.
 static RAW_EXTERNALS: AtomicBool = AtomicBool::new(false);
+static RAW_FIELDS: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+pub fn raw_fields() -> bool {
+    RAW_FIELDS.load(Ordering::Relaxed)
+}
 
 /// Value of a `v8::External`.
 #[inline(always)]
@@ -372,12 +400,45 @@ pub fn external_value(v: v8::Local<v8::Value>) -> *mut c_void {
     }
 }
 
-/// Writes interop object field `index` (`handles` encoding) of a fresh object;
-/// only after a successful [`Layout::probe`].
 #[inline(always)]
-pub unsafe fn set_object_field(o: &v8::Object, index: usize, value: usize) {
-    let w = unsafe { *(o as *const v8::Object as *const usize) };
-    unsafe { ((w - 1 + EMBEDDER_FIELDS + 8 * index) as *mut usize).write(value << 1) };
+fn object_word(o: &v8::Object) -> usize {
+    unsafe { *(o as *const v8::Object as *const usize) }
+}
+
+/// Internal field `index` of an object that has it, a Smi; only once [`raw_fields`].
+#[inline(always)]
+pub unsafe fn object_field(o: &v8::Object, index: usize) -> u32 {
+    smi_value(unsafe { field(object_word(o), EMBEDDER_FIELDS + EMBEDDER_FIELD_SIZE * index) })
+}
+
+/// Writes a Smi to internal field `index`; Smis need no write barrier.
+#[inline(always)]
+pub unsafe fn set_object_field(o: &v8::Object, index: usize, value: u32) {
+    let w = object_word(o);
+    unsafe { ((w - 1 + EMBEDDER_FIELDS + EMBEDDER_FIELD_SIZE * index) as *mut usize).write(smi_value_word(value)) };
+}
+
+/// Writes an interop object's address (`handles` fields 1 and 2).
+#[inline(always)]
+pub unsafe fn set_object_address(o: &v8::Object, address: usize) {
+    unsafe {
+        set_object_field(o, 1, address as u64 as u32);
+        set_object_field(o, 2, ((address as u64) >> 32) as u32);
+    }
+}
+
+#[inline(always)]
+unsafe fn interop_kind(w: usize) -> u32 {
+    smi_value(unsafe { field(w, EMBEDDER_FIELDS) }) & 3
+}
+
+#[inline(always)]
+unsafe fn interop_field_address(w: usize) -> usize {
+    unsafe {
+        let low = smi_value(field(w, EMBEDDER_FIELDS + EMBEDDER_FIELD_SIZE)) as u64;
+        let high = smi_value(field(w, EMBEDDER_FIELDS + 2 * EMBEDDER_FIELD_SIZE)) as u64;
+        (low | high << 32) as usize
+    }
 }
 
 /// Raw `FunctionCallbackInfo` access, valid when [`Layout::callback_info`].

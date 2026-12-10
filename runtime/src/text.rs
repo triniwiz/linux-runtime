@@ -1,24 +1,17 @@
 //! Native `TextEncoder` / `TextDecoder` (WHATWG Encoding), on core's decoders.
 
+use crate::handles::{field as get, set_field as set};
 use crate::throw_error;
 use nativescript_core::text::{Decoder, Encoding};
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Rv<'s> = v8::ReturnValue<'s, v8::Value>;
 
-// [0] brand, [1] packed decoder state; aligned pointer slots, stored `<< 1`
+// [0] brand, [1] packed decoder state (Smis)
 const FIELDS: usize = 2;
-const ENCODER: usize = 0x7e01;
-const DECODER: usize = 0x7e02;
-const TAG: u16 = 0;
+const ENCODER: u32 = 0x7e01;
+const DECODER: u32 = 0x7e02;
 
-fn get(o: v8::Local<v8::Object>, i: i32) -> usize {
-    (unsafe { o.get_aligned_pointer_from_internal_field(i, TAG) } as usize) >> 1
-}
-
-fn set(o: v8::Local<v8::Object>, i: i32, v: usize) {
-    o.set_aligned_pointer_in_internal_field(i, (v << 1) as *const std::ffi::c_void, TAG);
-}
 
 fn str<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::String> {
     v8::String::new(scope, s).unwrap()
@@ -30,7 +23,7 @@ fn type_error(scope: &mut v8::PinScope<'_, '_>, msg: &str) {
     scope.throw_exception(e);
 }
 
-fn branded<'s>(scope: &mut v8::PinScope<'s, '_>, args: &Args<'s>, brand: usize) -> Option<v8::Local<'s, v8::Object>> {
+fn branded<'s>(scope: &mut v8::PinScope<'s, '_>, args: &Args<'s>, brand: u32) -> Option<v8::Local<'s, v8::Object>> {
     let this = args.this();
     if this.internal_field_count() == FIELDS && get(this, 0) == brand {
         return Some(this);
@@ -144,12 +137,12 @@ fn decoder_new<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>
     let Some(ignore_bom) = flag(scope, options, "ignoreBOM") else { return };
     let this = args.this();
     set(this, 0, DECODER);
-    set(this, 1, Decoder::new(encoding, fatal, ignore_bom).pack() as usize);
+    set(this, 1, Decoder::new(encoding, fatal, ignore_bom).pack());
 }
 
 fn decoder_state<'s>(scope: &mut v8::PinScope<'s, '_>, args: &Args<'s>) -> Option<(v8::Local<'s, v8::Object>, Decoder)> {
     let this = branded(scope, args, DECODER)?;
-    Some((this, Decoder::unpack(get(this, 1) as u32)))
+    Some((this, Decoder::unpack(get(this, 1))))
 }
 
 fn decoder_encoding<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
@@ -204,7 +197,7 @@ fn decode<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) 
     let Ok(options) = dictionary(scope, args.get(1), "options") else { return };
     let Some(stream) = flag(scope, options, "stream") else { return };
     let result = decoder.decode(bytes, stream);
-    set(this, 1, decoder.pack() as usize);
+    set(this, 1, decoder.pack());
     match result {
         Ok(text) => match v8::String::new(scope, &text) {
             Some(s) => rv.set(s.into()),

@@ -423,7 +423,6 @@ fn factory(
         instances,
         Kind::Struct,
         Some(index),
-        st.tagged().is_some(),
     ));
     for f in &accesses {
         f.proto_slot.set(factory.prototype_slot());

@@ -1000,7 +1000,6 @@ pub fn install<'s>(
         instances,
         Kind::Pointer,
         None,
-        false,
     ));
     let key = v8::String::new(scope, "Pointer").unwrap();
     interop.set(scope, key.into(), pointer.into());
