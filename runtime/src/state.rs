@@ -16,8 +16,9 @@ pub struct State {
     pub thread: std::thread::ThreadId,
     pub functions: RefCell<HashMap<MetaId, Rc<CFunction>>>,
     struct_arena: RefCell<Option<(v8::Global<v8::ArrayBuffer>, usize, usize)>>,
-    /// libffi closures handed to C, kept alive for the lifetime of the runtime
-    pub closures: RefCell<Vec<Box<ClosureData>>>,
+    /// libffi closures handed to C, kept alive for the lifetime of the runtime; by
+    /// address, as signal handlers are freed one at a time
+    pub closures: RefCell<HashMap<usize, Box<ClosureData>>>,
     /// bumped when closures are released (invalidates cached closure lookups)
     pub closure_generation: Cell<u64>,
     pub keys: crate::interop::keys::Keys,

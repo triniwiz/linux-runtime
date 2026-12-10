@@ -480,7 +480,7 @@ fn closure_data_for(
     if let Some(existing) = st
         .closures
         .borrow()
-        .iter()
+        .values()
         .find(|c| c.method.is_none() && !c.handler && c.signature == signature && js.strict_equals(js.deref(c.function), function))
     {
         return Ok(&**existing as *const ClosureData);
@@ -534,7 +534,7 @@ fn new_closure_data(
         data.closure = Some(ClosureCode::Ffi(closure));
     }
     let ptr = &*data as *const ClosureData;
-    st.closures.borrow_mut().push(data);
+    st.closures.borrow_mut().insert(ptr as usize, data);
     Ok(ptr)
 }
 
@@ -554,11 +554,7 @@ pub fn handler_closure(st: &State, function: napi_value, signature: &[Type], wea
 
 /// Frees a signal handler's closure: GLib finalized its GClosure.
 pub fn release_handler(st: &State, data: usize) {
-    let released = {
-        let mut closures = st.closures.borrow_mut();
-        let i = closures.iter().position(|c| &**c as *const ClosureData as usize == data);
-        i.map(|i| closures.swap_remove(i))
-    };
+    let released = st.closures.borrow_mut().remove(&data);
     if let Some(c) = released {
         st.js().delete_ref(c.function);
         st.closure_generation.set(st.closure_generation.get() + 1);
@@ -575,7 +571,7 @@ pub fn release_closures(st: &State, function: napi_value) -> usize {
     let js = st.js();
     let mut closures = st.closures.borrow_mut();
     let before = closures.len();
-    closures.retain(|c| {
+    closures.retain(|_, c| {
         // vfuncs live as long as their class, handlers as long as their connection
         let keep = c.method.is_some() || c.handler || !js.strict_equals(js.deref(c.function), function);
         if !keep {

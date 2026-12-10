@@ -887,7 +887,7 @@ unsafe extern "C" fn function_collected(info: *const c_void) {
 
 /// Drops the weak handles of handlers while the isolate is still there.
 pub fn reset_weak_handlers(st: &State) {
-    for c in st.closures.borrow().iter() {
+    for c in st.closures.borrow().values() {
         c.reset_weak();
     }
 }
@@ -975,7 +975,7 @@ fn new_closure_data<'s>(
         data.closure = Some(ClosureCode::Ffi(closure));
     }
     let ptr = &*data as *const ClosureData;
-    st.closures.borrow_mut().push(data);
+    st.closures.borrow_mut().insert(ptr as usize, data);
     Ok(ptr)
 }
 
@@ -1007,11 +1007,7 @@ pub fn handler_closure<'s>(
 
 /// Frees a signal handler's closure: GLib finalized its GClosure.
 pub fn release_handler(st: &State, data: usize) {
-    let released = {
-        let mut closures = st.closures.borrow_mut();
-        let i = closures.iter().position(|c| &**c as *const ClosureData as usize == data);
-        i.map(|i| closures.swap_remove(i))
-    };
+    let released = st.closures.borrow_mut().remove(&data);
     if released.is_some() {
         st.closure_generation.set(st.closure_generation.get() + 1);
     }
@@ -1033,23 +1029,20 @@ pub fn release_closures<'s>(
     st: &State,
     function: v8::Local<'s, v8::Function>,
 ) -> usize {
-    let mut released = Vec::new();
-    {
+    let released: Vec<Box<ClosureData>> = {
         let mut closures = st.closures.borrow_mut();
-        let mut i = 0;
-        while i < closures.len() {
-            let c = &closures[i];
-            // vfuncs live as long as their class, handlers as long as their connection
-            let matches = c.method.is_none()
-                && !c.handler
-                && c.function.as_ref().is_some_and(|g| v8::Local::new(scope, g).strict_equals(function.into()));
-            if matches {
-                released.push(closures.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
-    }
+        // vfuncs live as long as their class, handlers as long as their connection
+        let matching: Vec<usize> = closures
+            .iter()
+            .filter(|(_, c)| {
+                c.method.is_none()
+                    && !c.handler
+                    && c.function.as_ref().is_some_and(|g| v8::Local::new(scope, g).strict_equals(function.into()))
+            })
+            .map(|(&k, _)| k)
+            .collect();
+        matching.iter().filter_map(|k| closures.remove(k)).collect()
+    };
     for data in &released {
         let key = keys::closure(scope, &data.signature);
         let undefined = v8::undefined(scope);
