@@ -1039,16 +1039,91 @@ pub unsafe extern "C" fn handler_marshal(
     crate::event_loop::schedule_microtasks(st);
 }
 
+extern "C" {
+    fn v8__Isolate__GetCurrentContext(isolate: v8::UnsafeRawIsolatePtr) -> *const usize;
+}
+
+/// Whether `context` is the one JS is running in: a callback during a call from JS.
+#[inline]
+pub(crate) fn is_current(scope: &v8::PinScope<'_, '_, ()>, context: v8::Local<v8::Context>) -> bool {
+    let current = unsafe { v8__Isolate__GetCurrentContext(scope.as_raw_isolate_ptr()) };
+    // SAFETY: both are handle slots
+    !current.is_null() && unsafe { *current == *(&*context as *const v8::Context as *const usize) }
+}
+
+/// `scope` as a scope with a context, for one that is already entered.
+///
+/// # Safety
+/// [`is_current`] must hold for the context the scope is used in.
+#[inline]
+pub(crate) unsafe fn with_current<'a, 's, 'i>(
+    scope: &'a mut v8::PinScope<'s, 'i, ()>,
+) -> &'a mut v8::PinScope<'s, 'i> {
+    // the types differ in a marker only, and the scope's context is looked up when needed
+    unsafe { &mut *(scope as *mut v8::PinScope<'s, 'i, ()> as *mut v8::PinScope<'s, 'i>) }
+}
+
+/// `$tc`: a TryCatch scope in `$context`, entering it unless JS already runs in it.
+/// From the main loop none is entered, and marshalling arguments creates objects before
+/// Function::Call would enter one; entering costs three thread-local isolate lookups.
+macro_rules! js_scope {
+    ($tc:ident, $isolate:expr, $context:expr) => {
+        v8::scope!(let handles, $isolate);
+        let mut entered;
+        let scope: &mut v8::PinScope<'_, '_> = if $crate::ffi::is_current(handles, $context) {
+            unsafe { $crate::ffi::with_current(handles) }
+        } else {
+            entered = v8::ContextScope::new(handles, $context);
+            &mut entered
+        };
+        v8::tc_scope!(let $tc, scope);
+    };
+}
+pub(crate) use js_scope;
+
+extern "C" {
+    // the overload without an isolate looks it up in thread-local storage; MaybeLocal is
+    // returned in a register like Local
+    #[link_name = "_ZN2v88Function4CallEPNS_7IsolateENS_5LocalINS_7ContextEEENS3_INS_5ValueEEEiPS7_"]
+    fn v8_function_call(
+        this: *const v8::Function,
+        isolate: v8::UnsafeRawIsolatePtr,
+        context: *const v8::Context,
+        recv: *const v8::Value,
+        argc: i32,
+        argv: *const v8::Local<v8::Value>,
+    ) -> *const v8::Value;
+}
+
+/// `Function::call` without the binding's lookups of the current context and isolate.
+#[inline]
+fn call<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<v8::Context>,
+    function: &v8::Function,
+    recv: v8::Local<v8::Value>,
+    argv: &[v8::Local<v8::Value>],
+) -> Option<v8::Local<'s, v8::Value>> {
+    unsafe {
+        let r = v8_function_call(
+            function,
+            scope.as_raw_isolate_ptr(),
+            &*context,
+            &*recv,
+            argv.len() as i32,
+            argv.as_ptr(),
+        );
+        std::mem::transmute::<*const v8::Value, Option<v8::Local<'s, v8::Value>>>(r)
+    }
+}
+
 unsafe fn marshal_js(data: &ClosureData, ret: *mut GValue, n: usize, params: *const GValue) {
     let st = unsafe { &*data.state };
     let Some(context) = st.context_local() else {
         return;
     };
     let isolate = unsafe { &mut *st.isolate.get() };
-    v8::scope!(let _handles, isolate);
-    v8::callback_scope!(unsafe scope, context);
-    let scope = &mut v8::ContextScope::new(scope, context);
-    v8::tc_scope!(let tc, scope);
+    js_scope!(tc, isolate, context);
     let Some(function) = (unsafe { data.function_slot.get().as_ref() }) else {
         return;
     };
@@ -1076,7 +1151,7 @@ unsafe fn marshal_js(data: &ClosureData, ret: *mut GValue, n: usize, params: *co
         0 => v8::null(tc).into(),
         a => crate::interop::new_pointer(tc, st, a, None).into(),
     };
-    let Some(result) = function.call(tc, undefined, argv) else {
+    let Some(result) = call(tc, context, function, undefined, argv) else {
         if !tc.has_terminated() {
             if let Some(exception) = tc.exception() {
                 let message = tc.message();
@@ -1223,12 +1298,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
         return;
     };
     let isolate = unsafe { &mut *st.isolate.get() };
-    v8::scope!(let _handles, isolate);
-    v8::callback_scope!(unsafe scope, context);
-    // called from the main loop, no context is entered, and marshalling the arguments
-    // creates objects before Function::Call would enter one
-    let scope = &mut v8::ContextScope::new(scope, context);
-    v8::tc_scope!(let tc, scope);
+    js_scope!(tc, isolate, context);
     let Some(function) = (unsafe { data.function_slot.get().as_ref() }) else {
         return;
     };
@@ -1292,7 +1362,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
             },
         };
     }
-    let called = function.call(tc, recv, argv);
+    let called = call(tc, context, function, recv, argv);
     if let Some(a) = disposing {
         crate::gobject::leave_dispose(st, a);
     }
