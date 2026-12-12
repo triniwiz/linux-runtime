@@ -25,6 +25,7 @@ pub struct ModuleMap {
     cjs: HashMap<PathBuf, v8::Global<v8::Object>>,
     /// `ns:module`, `node:module`
     builtin: HashMap<String, v8::Global<v8::Object>>,
+    native_namespace: Option<v8::Global<v8::ObjectTemplate>>,
 }
 
 fn str<'s>(scope: &mut v8::PinScope<'s, '_>, s: &str) -> v8::Local<'s, v8::String> {
@@ -429,9 +430,203 @@ fn builtin<'s>(
     path: &Path,
 ) -> Load<v8::Local<'s, v8::Object>> {
     let name = path.to_string_lossy();
-    match st.modules.borrow().builtin.get(name.as_ref()) {
-        Some(o) => Ok(v8::Local::new(scope, o)),
-        None => Err(Some(format!("No such built-in module: {name}"))),
+    if let Some(o) = st.modules.borrow().builtin.get(name.as_ref()) {
+        return Ok(v8::Local::new(scope, o));
+    }
+    let missing = || Some(format!("No such built-in module: {name}"));
+    if !name.starts_with("ns:native/") {
+        return Err(missing());
+    }
+    let global = scope.get_current_context().global(scope);
+    let key = str(scope, "__nsNativeNamespace");
+    let resolver = global
+        .get(scope, key.into())
+        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        .ok_or_else(missing)?;
+    let specifier = str(scope, &name);
+    let recv = v8::undefined(scope).into();
+    let ns = resolver.call(scope, recv, &[specifier.into()]).ok_or(None)?;
+    v8::Local::<v8::Object>::try_from(ns).map_err(|_| missing())
+}
+
+/// The global `key` when the metadata module in `holder`'s internal field declares it.
+fn namespace_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    st: &State,
+    holder: v8::Local<'s, v8::Object>,
+    key: v8::Local<'s, v8::Name>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    use nativescript_metadata::MetaKind;
+    let module = holder.get_internal_field(scope, 0).and_then(|d| v8::Local::<v8::String>::try_from(d).ok())?;
+    let name = key.to_rust_string_lossy(scope);
+    let meta = st.meta.find_global(&name)?;
+    if matches!(meta.kind(), MetaKind::Interface | MetaKind::Protocol | MetaKind::Undefined)
+        || meta.module().name() != module.to_rust_string_lossy(scope)
+    {
+        return None;
+    }
+    let global = scope.get_current_context().global(scope);
+    global.get(scope, key.into()).filter(|v| !v.is_undefined())
+}
+
+fn member_attributes() -> v8::PropertyAttribute {
+    v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::DONT_DELETE
+}
+
+/// Binds a member as the read-only own property later reads find without the interceptor.
+fn bind_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    st: &State,
+    holder: v8::Local<'s, v8::Object>,
+    key: v8::Local<'s, v8::Name>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let value = namespace_member(scope, st, holder, key)?;
+    st.memoizing.set(true);
+    holder.define_own_property(scope, key, value, member_attributes());
+    st.memoizing.set(false);
+    Some(value)
+}
+
+fn reject_write<'s>(scope: &mut v8::PinScope<'s, '_>, args: &v8::PropertyCallbackArguments<'s>, rv: &mut v8::ReturnValue<'_, v8::Boolean>) -> v8::Intercepted {
+    rv.set_bool(false);
+    if args.should_throw_on_error() {
+        throw_type_error(scope, "ns:native namespaces are read-only");
+    }
+    v8::Intercepted::kYes
+}
+
+fn namespace_get<'s>(scope: &mut v8::PinScope<'s, '_>, key: v8::Local<'s, v8::Name>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Value>) -> v8::Intercepted {
+    let st = state(scope);
+    if st.memoizing.get() {
+        return v8::Intercepted::kNo;
+    }
+    match bind_member(scope, &st, args.holder(), key) {
+        Some(v) => {
+            rv.set(v);
+            v8::Intercepted::kYes
+        }
+        None => v8::Intercepted::kNo,
+    }
+}
+
+fn namespace_query<'s>(scope: &mut v8::PinScope<'s, '_>, key: v8::Local<'s, v8::Name>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Integer>) -> v8::Intercepted {
+    let st = state(scope);
+    if st.memoizing.get() || namespace_member(scope, &st, args.holder(), key).is_none() {
+        return v8::Intercepted::kNo;
+    }
+    rv.set_int32(member_attributes().as_u32() as i32);
+    v8::Intercepted::kYes
+}
+
+fn namespace_descriptor<'s>(scope: &mut v8::PinScope<'s, '_>, key: v8::Local<'s, v8::Name>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Value>) -> v8::Intercepted {
+    let st = state(scope);
+    if st.memoizing.get() {
+        return v8::Intercepted::kNo;
+    }
+    let Some(value) = bind_member(scope, &st, args.holder(), key) else {
+        return v8::Intercepted::kNo;
+    };
+    let descriptor = v8::Object::new(scope);
+    let no: v8::Local<v8::Value> = v8::Boolean::new(scope, false).into();
+    for (k, v) in [("value", value), ("writable", no), ("enumerable", no), ("configurable", no)] {
+        let k = str(scope, k);
+        descriptor.create_data_property(scope, k.into(), v);
+    }
+    rv.set(descriptor.into());
+    v8::Intercepted::kYes
+}
+
+fn namespace_set<'s>(scope: &mut v8::PinScope<'s, '_>, _key: v8::Local<'s, v8::Name>, _value: v8::Local<'s, v8::Value>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Boolean>) -> v8::Intercepted {
+    if state(scope).memoizing.get() {
+        return v8::Intercepted::kNo;
+    }
+    reject_write(scope, &args, &mut rv)
+}
+
+fn namespace_define<'s>(scope: &mut v8::PinScope<'s, '_>, _key: v8::Local<'s, v8::Name>, _desc: &v8::PropertyDescriptor, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Boolean>) -> v8::Intercepted {
+    if state(scope).memoizing.get() {
+        return v8::Intercepted::kNo;
+    }
+    reject_write(scope, &args, &mut rv)
+}
+
+/// A member nothing has read yet is no own property, so V8 would report its deletion as done.
+fn namespace_delete<'s>(scope: &mut v8::PinScope<'s, '_>, key: v8::Local<'s, v8::Name>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Boolean>) -> v8::Intercepted {
+    let st = state(scope);
+    if namespace_member(scope, &st, args.holder(), key).is_none() {
+        return v8::Intercepted::kNo;
+    }
+    reject_write(scope, &args, &mut rv)
+}
+
+fn namespace_set_index<'s>(scope: &mut v8::PinScope<'s, '_>, _index: u32, _value: v8::Local<'s, v8::Value>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Boolean>) -> v8::Intercepted {
+    reject_write(scope, &args, &mut rv)
+}
+
+fn namespace_define_index<'s>(scope: &mut v8::PinScope<'s, '_>, _index: u32, _desc: &v8::PropertyDescriptor, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<'_, v8::Boolean>) -> v8::Intercepted {
+    reject_write(scope, &args, &mut rv)
+}
+
+/// `ns:native` namespace objects (rfcs#58) without a Proxy: a non-masking interceptor binds each
+/// member on first use, after which reads are plain own-property loads.
+fn native_namespace_template<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State) -> v8::Local<'s, v8::ObjectTemplate> {
+    if let Some(t) = &st.modules.borrow().native_namespace {
+        return v8::Local::new(scope, t);
+    }
+    let constructor = v8::FunctionTemplate::new(scope, |_: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue| {});
+    let template = constructor.instance_template(scope);
+    template.set_internal_field_count(1);
+    // NON_MASKING: the interceptor only answers for names the prototype chain lacks, so the
+    // chain stays Object.prototype
+    template.set_immutable_proto();
+    template.set_named_property_handler(
+        v8::NamedPropertyHandlerConfiguration::new()
+            .getter(namespace_get)
+            .query(namespace_query)
+            .descriptor(namespace_descriptor)
+            .setter(namespace_set)
+            .definer(namespace_define)
+            .deleter(namespace_delete)
+            .flags(v8::PropertyHandlerFlags::NON_MASKING | v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS),
+    );
+    template.set_indexed_property_handler(
+        v8::IndexedPropertyHandlerConfiguration::new().setter(namespace_set_index).definer(namespace_define_index),
+    );
+    // instances inherit the constructor's `prototype`, a fresh object whose properties would shadow
+    // every member nothing has read yet
+    let function = constructor.get_function(scope).expect("namespace constructor");
+    let object_prototype = v8::Object::new(scope).get_prototype(scope).expect("Object.prototype");
+    let key = str(scope, "prototype");
+    function.set(scope, key.into(), object_prototype);
+    st.modules.borrow_mut().native_namespace = Some(v8::Global::new(scope, template));
+    template
+}
+
+/// nativeNamespace(module): an empty namespace object for the metadata module `module`, one that
+/// exports nothing for null.
+fn native_namespace<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
+    let st = state(scope);
+    let template = native_namespace_template(scope, &st);
+    let Some(object) = template.new_instance(scope) else { return };
+    let module = args.get(0);
+    if module.is_string() {
+        object.set_internal_field(0, module.into());
+    }
+    rv.set(object.into());
+}
+
+/// nativeModule(name): the metadata module that declares the global `name`, or undefined.
+fn native_module<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
+    use nativescript_metadata::MetaKind;
+    let name = args.get(0).to_rust_string_lossy(scope);
+    let st = state(scope);
+    let module = st
+        .meta
+        .find_global(&name)
+        .filter(|m| !matches!(m.kind(), MetaKind::Interface | MetaKind::Protocol | MetaKind::Undefined))
+        .map(|m| m.module().name().to_owned());
+    if let Some(module) = module {
+        rv.set(str(scope, &module).into());
     }
 }
 
@@ -840,5 +1035,7 @@ pub fn install_hmr<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, 
     set!("devLoaded", dev_loaded);
     set!("devCreateRequire", dev_create_require);
     set!("setBuiltin", dev_set_builtin);
+    set!("nativeModule", native_module);
+    set!("nativeNamespace", native_namespace);
     set!("devSetBootComplete", dev_set_boot_complete);
 }
