@@ -16,10 +16,22 @@ static std::unordered_set<std::string> hiddenMethods = {
     "retain",        "release", "autorelease",
     "allocWithZone", "zone",    "countByEnumeratingWithStateObjectsCount"};
 
-static std::unordered_set<std::string> bannedIdentifiers = {"function",
-                                                            "arguments", "in"};
+// names TypeScript refuses for parameters (reserved words, and arguments in
+// strict code)
+static std::unordered_set<std::string> bannedIdentifiers = {
+    "arguments", "break", "case", "catch", "class", "const", "continue",
+    "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
+    "false", "finally", "for", "function", "if", "import", "in", "instanceof",
+    "new", "null", "return", "super", "switch", "this", "throw", "true", "try",
+    "typeof", "var", "void", "while", "with"};
 
 bool DefinitionWriter::applyManualChanges = false;
+
+static std::string arrayOf(const std::string& element) {
+  bool compound = element.find('|') != std::string::npos ||
+                  element.find("=>") != std::string::npos;
+  return compound ? "(" + element + ")[]" : element + "[]";
+}
 
 static std::string sanitizeParameterName(const std::string& parameterName) {
   if (bannedIdentifiers.find(parameterName) != bannedIdentifiers.end()) {
@@ -1021,12 +1033,11 @@ std::string DefinitionWriter::tsifyType(const Type& type,
       }
       return "any";
     }
+    // the runtime reads fixed-size arrays as JS arrays
     case TypeConstantArray:
-      return "interop.Reference<" +
-             tsifyType(*type.as<ConstantArrayType>().innerType) + ">";
+      return arrayOf(tsifyType(*type.as<ConstantArrayType>().innerType));
     case TypeExtVector:
-      return "interop.Reference<" +
-             tsifyType(*type.as<ExtVectorType>().innerType) + ">";
+      return arrayOf(tsifyType(*type.as<ExtVectorType>().innerType));
     case TypeIncompleteArray:
       return "interop.Reference<" +
              tsifyType(*type.as<IncompleteArrayType>().innerType) + ">";
@@ -1039,6 +1050,15 @@ std::string DefinitionWriter::tsifyType(const Type& type,
                     tsifyType(*pointerType.innerType) + ">";
       if (isFuncParam) {
         result += " | ArrayBufferLike | ArrayBufferView";
+        // a struct or union argument is copied in and back out around the call
+        const Type* pointee = pointerType.innerType->stripNullability();
+        if (pointee->is(TypeStruct)) {
+          result += " | " +
+                    localizeReference(*pointee->as<StructType>().structMeta);
+        } else if (pointee->is(TypeUnion)) {
+          result += " | " +
+                    localizeReference(*pointee->as<UnionType>().unionMeta);
+        }
       }
       if (!suppressNull) {
         result += " | null";
