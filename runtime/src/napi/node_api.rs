@@ -6,7 +6,7 @@ use crate::event_loop::{self, post};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 macro_rules! env {
     ($e:expr) => {{
@@ -447,25 +447,34 @@ pub struct Tsfn {
     threads: Mutex<usize>,
     closing: AtomicBool,
     scheduled: AtomicBool,
+    finalized: AtomicBool,
     refd: JsOnly<std::cell::Cell<bool>>,
 }
 
 impl Tsfn {
-    fn schedule(&self) {
+    /// The handle given to the addon owns one count until finalize; each queued dispatch owns another.
+    unsafe fn retain(ptr: *const Tsfn) -> Arc<Tsfn> {
+        Arc::increment_strong_count(ptr);
+        Arc::from_raw(ptr)
+    }
+
+    fn schedule(self: Arc<Self>) {
         if self.scheduled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let ptr = self as *const Tsfn as usize;
+        let context = self.main_context;
         post(
-            self.main_context,
+            context,
             false,
-            Box::new(move |scope, _| unsafe { dispatch(scope, ptr) }),
+            Box::new(move |scope, _| unsafe { dispatch(scope, self) }),
         );
     }
 }
 
-unsafe fn dispatch<'s>(scope: &mut v8::PinScope<'s, '_>, ptr: usize) {
-    let t = &*(ptr as *const Tsfn);
+unsafe fn dispatch<'s>(scope: &mut v8::PinScope<'s, '_>, t: Arc<Tsfn>) {
+    if t.finalized.load(Ordering::SeqCst) {
+        return;
+    }
     t.scheduled.store(false, Ordering::SeqCst);
     let items: Vec<usize> = t.queue.lock().unwrap().drain(..).collect();
     t.space.notify_all();
@@ -502,12 +511,16 @@ unsafe fn dispatch<'s>(scope: &mut v8::PinScope<'s, '_>, ptr: usize) {
         && *t.threads.lock().unwrap() == 0
         && t.queue.lock().unwrap().is_empty()
     {
-        finalize(ptr);
+        finalize(&t);
     }
 }
 
-unsafe fn finalize(ptr: usize) {
-    let t = Box::from_raw(ptr as *mut Tsfn);
+unsafe fn finalize(t: &Arc<Tsfn>) {
+    if t.finalized.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // the Global must be released on the JS thread, not wherever the last count drops
+    t.func.0.borrow_mut().take();
     if let Some(cb) = t.finalize_cb {
         cb(
             t.env as napi_env,
@@ -518,6 +531,7 @@ unsafe fn finalize(ptr: usize) {
     if t.refd.0.get() {
         event_loop::with_current(event_loop::end_pending);
     }
+    Arc::decrement_strong_count(Arc::as_ptr(t));
 }
 
 #[no_mangle]
@@ -547,7 +561,7 @@ pub unsafe extern "C" fn napi_create_threadsafe_function(
             Err(_) => return e.status(FUNCTION_EXPECTED),
         },
     };
-    let t = Box::new(Tsfn {
+    let t = Arc::new(Tsfn {
         env: env as usize,
         main_context: e.main_context,
         func: JsOnly(std::cell::RefCell::new(func)),
@@ -561,10 +575,11 @@ pub unsafe extern "C" fn napi_create_threadsafe_function(
         threads: Mutex::new(initial_thread_count),
         closing: AtomicBool::new(false),
         scheduled: AtomicBool::new(false),
+        finalized: AtomicBool::new(false),
         refd: JsOnly(std::cell::Cell::new(true)),
     });
     event_loop::with_current(event_loop::begin_pending);
-    *result = Box::into_raw(t);
+    *result = Arc::into_raw(t);
     e.status(OK)
 }
 
@@ -586,9 +601,10 @@ pub unsafe extern "C" fn napi_call_threadsafe_function(
     data: *mut c_void,
     blocking: i32,
 ) -> napi_status {
-    let Some(t) = func.as_ref() else {
+    if func.is_null() {
         return INVALID_ARG;
-    };
+    }
+    let t = Tsfn::retain(func);
     let mut queue = t.queue.lock().unwrap();
     while t.max_queue > 0 && queue.len() >= t.max_queue {
         if t.closing.load(Ordering::SeqCst) {
@@ -625,9 +641,10 @@ pub unsafe extern "C" fn napi_release_threadsafe_function(
     func: *const Tsfn,
     mode: i32,
 ) -> napi_status {
-    let Some(t) = func.as_ref() else {
+    if func.is_null() {
         return INVALID_ARG;
-    };
+    }
+    let t = Tsfn::retain(func);
     {
         let mut threads = t.threads.lock().unwrap();
         if *threads == 0 {

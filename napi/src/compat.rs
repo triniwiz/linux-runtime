@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 const OK: napi_status = 0;
 const INVALID_ARG: napi_status = 1;
@@ -303,26 +303,31 @@ pub struct Tsfn {
     threads: Mutex<usize>,
     closing: AtomicBool,
     scheduled: AtomicBool,
+    finalized: AtomicBool,
     /// keeps the loop alive, JS thread only
     refd: AtomicBool,
 }
 
 impl Tsfn {
-    fn schedule(&self) {
+    /// The handle given to the addon owns one count until finalize; each queued dispatch owns another.
+    unsafe fn retain(ptr: *const Tsfn) -> Arc<Tsfn> {
+        Arc::increment_strong_count(ptr);
+        Arc::from_raw(ptr)
+    }
+
+    fn schedule(self: Arc<Self>) {
         if self.scheduled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let ptr = self as *const Tsfn as usize;
-        post(
-            self.main_context,
-            false,
-            Box::new(move |_| unsafe { dispatch(ptr) }),
-        );
+        let context = self.main_context;
+        post(context, false, Box::new(move |_| unsafe { dispatch(self) }));
     }
 }
 
-unsafe fn dispatch(ptr: usize) {
-    let t = &*(ptr as *const Tsfn);
+unsafe fn dispatch(t: Arc<Tsfn>) {
+    if t.finalized.load(Ordering::SeqCst) {
+        return;
+    }
     t.scheduled.store(false, Ordering::SeqCst);
     let items: Vec<usize> = t.queue.lock().unwrap().drain(..).collect();
     t.space.notify_all();
@@ -349,12 +354,14 @@ unsafe fn dispatch(ptr: usize) {
         && *t.threads.lock().unwrap() == 0
         && t.queue.lock().unwrap().is_empty()
     {
-        finalize(ptr);
+        finalize(&t);
     }
 }
 
-unsafe fn finalize(ptr: usize) {
-    let t = Box::from_raw(ptr as *mut Tsfn);
+unsafe fn finalize(t: &Arc<Tsfn>) {
+    if t.finalized.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let env = t.env as napi_env;
     if let Some(cb) = t.finalize_cb {
         cb(
@@ -367,6 +374,7 @@ unsafe fn finalize(ptr: usize) {
     if t.refd.load(Ordering::Relaxed) {
         release_loop();
     }
+    Arc::decrement_strong_count(Arc::as_ptr(t));
 }
 
 #[no_mangle]
@@ -398,7 +406,7 @@ pub unsafe extern "C" fn napi_create_threadsafe_function(
     } else {
         js.reference(func, 1) as usize
     };
-    let t = Box::new(Tsfn {
+    let t = Arc::new(Tsfn {
         env: env as usize,
         main_context: main_context(),
         func,
@@ -412,12 +420,13 @@ pub unsafe extern "C" fn napi_create_threadsafe_function(
         threads: Mutex::new(initial_thread_count),
         closing: AtomicBool::new(false),
         scheduled: AtomicBool::new(false),
+        finalized: AtomicBool::new(false),
         refd: AtomicBool::new(true),
     });
     if let Some(st) = current() {
         hold(st);
     }
-    *result = Box::into_raw(t);
+    *result = Arc::into_raw(t);
     OK
 }
 
@@ -437,9 +446,10 @@ pub unsafe extern "C" fn napi_call_threadsafe_function(
     data: *mut c_void,
     blocking: i32,
 ) -> napi_status {
-    let Some(t) = func.as_ref() else {
+    if func.is_null() {
         return INVALID_ARG;
-    };
+    }
+    let t = Tsfn::retain(func);
     let mut queue = t.queue.lock().unwrap();
     while t.max_queue > 0 && queue.len() >= t.max_queue {
         if t.closing.load(Ordering::SeqCst) {
@@ -476,9 +486,10 @@ pub unsafe extern "C" fn napi_release_threadsafe_function(
     func: *const Tsfn,
     mode: i32,
 ) -> napi_status {
-    let Some(t) = func.as_ref() else {
+    if func.is_null() {
         return INVALID_ARG;
-    };
+    }
+    let t = Tsfn::retain(func);
     {
         let mut threads = t.threads.lock().unwrap();
         if *threads == 0 {
