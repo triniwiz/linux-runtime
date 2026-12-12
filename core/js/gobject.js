@@ -151,6 +151,28 @@
   const classes = new Map(); // JS class -> { base, baseType, type }
   const reserved = new Set(['constructor', 'finalize', 'init', 'emit']);
 
+  // What NativeClass (rfcs#56), the Interfaces decorator and extend() say about a class.
+  const options = new WeakMap();
+  function optionsOf(cls) {
+    let o = options.get(cls);
+    if (!o) options.set(cls, (o = { decorated: false, name: undefined, interfaces: undefined }));
+    return o;
+  }
+  const labelOf = (cls) => cls.name || '<anonymous>';
+  const warn = (message) => g.console && g.console.warn(`NativeClass: ${message}`);
+
+  // A class's NativeClass option, else the deprecated static that used to set it.
+  function option(cls, key, staticName, usage) {
+    const value = options.has(cls) ? options.get(cls)[key] : undefined;
+    if (!own(cls, staticName)) return value;
+    if (value !== undefined) {
+      warn(`class "${labelOf(cls)}" has a static ${staticName}, which is ignored because NativeClass({ ${usage} }) sets it. Remove it.`);
+      return value;
+    }
+    warn(`class "${labelOf(cls)}" declares a static ${staticName}, which is deprecated. Pass it as NativeClass({ ${usage} }) instead.`);
+    return cls[staticName];
+  }
+
   function methodNames(cls, base) {
     const names = new Set();
     for (let proto = cls.prototype; proto && proto !== base.prototype; proto = Object.getPrototypeOf(proto)) {
@@ -162,7 +184,7 @@
   }
 
   function typeName(cls) {
-    let name = String(own(cls, 'GTypeName') ? cls.GTypeName : cls.name || 'JSObject');
+    let name = String(option(cls, 'name', 'GTypeName', 'name') ?? (cls.name || 'JSObject'));
     name = name.replace(/[^A-Za-z0-9_+-]/g, '_');
     if (!/^[A-Za-z_]/.test(name) || name.length < 3) name = `JS_${name}`;
     let unique = name;
@@ -201,7 +223,11 @@
       const s = slot(structs, name);
       if (s) vfuncs.push(s);
     }
-    const interfaces = (ownStatic(cls, 'interfaces') || []).map((iface) => {
+    // ES5 constructors (a writable prototype) come from builds whose NativeClass downlevel strips the decorator
+    if ((!options.has(cls) || !options.get(cls).decorated) && !Object.getOwnPropertyDescriptor(cls, 'prototype').writable) {
+      warn(`class "${labelOf(cls)}" extends a native class but is not decorated with NativeClass. Every native subclass must be: add @NativeClass, imported from "ns:interop", to its declaration.`);
+    }
+    const interfaces = (option(cls, 'interfaces', 'interfaces', 'linux: { interfaces }') || []).map((iface) => {
       const itype = typeOf(iface);
       if (fundamentalOf(itype) !== G.INTERFACE) throw new TypeError(`${g_type_name(itype)} is not an interface`);
       const S = structFor(itype, ['Interface', 'Iface']);
@@ -315,7 +341,7 @@
     }
   }
 
-  const config = new Set(['interfaces', 'properties', 'signals', 'GTypeName']);
+  const config = new Set(['properties', 'signals']);
 
   function extend(base, name, members) {
     if (typeof name !== 'string') {
@@ -332,11 +358,15 @@
         }
       },
     }[className];
+    const o = optionsOf(cls);
+    o.decorated = true;
     for (const key of Reflect.ownKeys(members)) {
       if (config.has(key)) define(cls, key, members[key]);
+      else if (key === 'interfaces') o.interfaces = members[key];
+      else if (key === 'GTypeName') o.name = members[key];
       else Object.defineProperty(cls.prototype, key, Object.getOwnPropertyDescriptor(members, key));
     }
-    if (name) define(cls, 'GTypeName', name);
+    if (name) o.name = name;
     const parent = Object.getPrototypeOf(cls.prototype);
     Object.defineProperty(cls.prototype, 'super', {
       configurable: true,
@@ -356,13 +386,58 @@
     return cls;
   }
 
-  define(g, '__nsGObject', Object.freeze({ register, extend, populate, gtype: typeFromName, object: natives.gobjectPointerType(), handler: natives.gobjectHandler, connect: natives.gobjectConnect }));
-  if (g.NativeClass === undefined) {
-    define(g, 'NativeClass', (...args) => (typeof args[0] === 'function' ? args[0] : (cls) => cls));
+  function applyNativeClass(target, context, opts) {
+    if (typeof target !== 'function') throw new TypeError('NativeClass decorates a class');
+    const { id, name, eager, linux, interfaces } = opts;
+    if (id !== undefined && typeof id !== 'string') throw new TypeError('NativeClass: `id` must be a string');
+    if (name !== undefined && (typeof name !== 'string' || name === '')) throw new TypeError('NativeClass: `name` must be a non-empty string');
+    if (interfaces !== undefined) throw new TypeError('NativeClass: interfaces are a Linux option; pass them as { linux: { interfaces } }');
+    if (linux != null && typeof linux !== 'object') throw new TypeError('NativeClass: `linux` must be an object of Linux options');
+    const list = linux == null ? undefined : linux.interfaces;
+    if (list != null && !Array.isArray(list)) throw new TypeError('NativeClass: `linux.interfaces` must be an array of interfaces');
+    const o = optionsOf(target);
+    o.decorated = true;
+    if (name !== undefined) o.name = name;
+    if (list != null) o.interfaces = [...list];
+    if (eager) {
+      // standard decorators run before static fields are defined: register once they are
+      const now = () => {
+        if (!register(target)) throw new TypeError(`NativeClass: class "${labelOf(target)}" does not extend a GObject class`);
+      };
+      if (context && typeof context.addInitializer === 'function') context.addInitializer(now);
+      else now();
+    }
+    return target;
   }
+
+  // `@NativeClass`, `@NativeClass({ ... })` (standard or legacy decorators) and `NativeClass(class ...)`
+  function NativeClass(arg, context) {
+    if (typeof arg === 'function') return applyNativeClass(arg, context, {});
+    if (arg != null && typeof arg !== 'object') throw new TypeError('NativeClass takes a class or an options object');
+    const opts = arg || {};
+    return (target, ctx) => applyNativeClass(target, ctx, opts);
+  }
+
+  // `[initializer.args]`, and the options of every GObject's constructor that native code created
+  const initializer = () => {
+    const keys = g.interop && g.interop.initializer;
+    return keys ? [keys.args, Object.freeze({ [keys.native]: Object.freeze({ args: Object.freeze([]) }) })] : undefined;
+  };
+
+  define(g, '__nsGObject', Object.freeze({
+    register,
+    extend,
+    populate,
+    gtype: typeFromName,
+    object: natives.gobjectPointerType(),
+    handler: natives.gobjectHandler,
+    connect: natives.gobjectConnect,
+    initializer,
+  }));
+  if (g.NativeClass === undefined) define(g, 'NativeClass', NativeClass);
   if (g.Interfaces === undefined) {
     define(g, 'Interfaces', (...list) => (cls) => {
-      define(cls, 'interfaces', list.length === 1 && Array.isArray(list[0]) ? list[0] : list);
+      optionsOf(cls).interfaces = list.length === 1 && Array.isArray(list[0]) ? list[0] : list;
     });
   }
 });

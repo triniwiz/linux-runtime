@@ -53,6 +53,38 @@ pub fn collected(token: Rc<Token>) {
     COLLECTED.with(|c| c.borrow_mut().push(token));
 }
 
+/// `[initializer.args]` (rfcs#56), and the frozen options of every GObject's constructor that
+/// native code created.
+struct Initializer {
+    args: napi_ref,
+    native: napi_ref,
+}
+
+fn initializer(st: &State) -> Option<&Initializer> {
+    if let Some(i) = st.gobjects.initializer.get() {
+        return Some(i);
+    }
+    let js = st.js();
+    let list = match interop::gobject_hook(js, "initializer", &[]) {
+        Ok(Some(v)) => v,
+        Ok(None) => return None,
+        Err(()) => {
+            js.clear_exception();
+            return None;
+        }
+    };
+    let [args, native] = [0, 1].map(|i| {
+        let mut v = null_mut();
+        unsafe { napi_get_element(js.0, list, i, &mut v) };
+        v
+    });
+    if js.type_of(args) != SYMBOL || js.type_of(native) != OBJECT {
+        return None;
+    }
+    let _ = st.gobjects.initializer.set(Initializer { args: js.reference(args, 1), native: js.reference(native, 1) });
+    st.gobjects.initializer.get()
+}
+
 #[derive(Default)]
 pub struct GObjects {
     classes: RefCell<Vec<Class>>,
@@ -76,6 +108,7 @@ pub struct GObjects {
     pointees: RefCell<HashMap<String, GType, nativescript_core::native::FxBuildHasher>>,
     /// struct name -> its GType, found through `*_get_type` when not registered yet
     named: RefCell<HashMap<String, GType, nativescript_core::native::FxBuildHasher>>,
+    initializer: OnceCell<Initializer>,
 }
 
 #[derive(Clone, Copy)]
@@ -496,7 +529,8 @@ pub fn instance(st: &State, address: usize, dispose: bool) -> Option<napi_value>
     track(st, address, object, token, def);
     let cls = js.deref(st.gobjects.classes.borrow()[def.class as usize].cls);
     st.gobjects.adopting.borrow_mut().push(js.reference(object, 1));
-    if js.new_instance(cls, &[]).is_err() {
+    let options = initializer(st).map(|i| js.deref(i.native));
+    if js.new_instance(cls, options.as_slice()).is_err() {
         crate::event_loop::report_pending(st);
     }
     let mut adopting = st.gobjects.adopting.borrow_mut();
@@ -687,10 +721,24 @@ fn elements(js: Js, v: napi_value) -> Vec<napi_value> {
         .collect()
 }
 
+/// A GObject of `gtype` with the construct properties in `props`: its `[initializer.args]` when it
+/// has one (rfcs#56), else its own string keys.
 fn create(st: &State, gtype: GType, props: napi_value) -> Result<usize, String> {
     let js = st.js();
     if !is_plain_object(js, props) {
         return Ok(gobj::new_object(gtype, &[], &Values(Vec::new())));
+    }
+    let mut props = props;
+    if let Some(i) = initializer(st) {
+        let key = js.deref(i.args);
+        let mut has = false;
+        unsafe { napi_has_own_property(js.0, props, key, &mut has) };
+        if has {
+            props = get(js, props, key).unwrap_or_else(|| js.undefined());
+            if !is_plain_object(js, props) {
+                return Ok(gobj::new_object(gtype, &[], &Values(Vec::new())));
+            }
+        }
     }
     let mut keys = null_mut();
     unsafe { napi_get_property_names(js.0, props, &mut keys) };

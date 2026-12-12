@@ -144,15 +144,39 @@ Methods override the vfuncs and interface methods of the same name (or its snake
 name (`super.measure()` calls the parent's vfunc, not `gtk_widget_measure`):
 
 ```js
+import { NativeClass, initializer } from 'ns:interop';
+
+@NativeClass({ name: 'AppSwatch', linux: { interfaces: [GtkOrientableIface] } })
 class Swatch extends GtkWidget {
-  static interfaces = [GtkOrientableIface];
   static properties = { orientation: { override: true }, hue: { type: G_TYPE_DOUBLE } };
   static signals = { picked: { params: [G_TYPE_DOUBLE] } };
+  constructor(options) {
+    super(options);
+    if (!options?.[initializer.native]) this.owner = options?.owner;
+  }
   snapshot(snapshot) { /* ... */ }
 }
-const swatch = new Swatch({ hue: 0.5 }); // GObject properties, as g_object_new
+const swatch = new Swatch({ owner, [initializer.args]: { hue: 0.5 } }); // construct properties, as g_object_new
 swatch.emit('picked', swatch.hue);
 ```
+
+Every class extending a GObject class is decorated with `NativeClass` (without decorator syntax,
+`NativeClass({ ... })(class ...)`); an undecorated one still registers, with a warning. Its options:
+
+- `name`: the GType name, made unique with a `_2` suffix when taken (default: the class name);
+- `linux.interfaces`: the interfaces the class implements;
+- `eager`: registers the GType when the class is decorated rather than on first construction, for
+  types native code looks up by name (GtkBuilder);
+- `id`: reserved for build tooling.
+
+The static `GTypeName` and `interfaces` they replace still work, with a deprecation warning.
+
+A constructor's argument holds the construct properties under `[initializer.args]`, leaving its
+other keys to the class. Without `[initializer.args]`, its string keys are the construct properties.
+When native code creates the object (GtkBuilder, `g_object_new`), the constructor runs with a frozen
+object holding only `[initializer.native]`, a frozen `{ args: [] }`: the construct properties are
+already set. An ES5 class (a build whose bundler strips `@NativeClass`) registers without the
+missing-decorator warning.
 
 `GtkWidget.extend(name, members)` does the same without class syntax, and TypeScript's ES5 output
 (`@NativeClass`, `@Interfaces`) works too. Instances are views of the GObject's instance struct, so
