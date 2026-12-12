@@ -204,4 +204,102 @@
     setDevBootComplete: (done) => dev().devSetBootComplete(!!done),
   }));
   register('node:module', freeze({ createRequire }));
+
+  // ns:interop (rfcs#56): the members this runtime supports; a member a platform lacks is absent.
+  const initializer = freeze({
+    args: Symbol('interop.initializer.args'),
+    native: Symbol('interop.initializer.native'),
+  });
+  const interopExports = { initializer };
+  for (const name of ['Pointer', 'Reference', 'FunctionReference', 'sizeof', 'alloc', 'free', 'handleof', 'stringFromCString', 'types']) {
+    if (g.interop && g.interop[name] !== undefined) interopExports[name] = g.interop[name];
+  }
+  if (typeof g.NativeClass === 'function') interopExports.NativeClass = g.NativeClass;
+  if (g.interop && !('initializer' in g.interop)) {
+    Object.defineProperty(g.interop, 'initializer', { value: initializer, enumerable: false });
+  }
+  register('ns:interop', freeze(interopExports));
+
+  // ns:native (rfcs#58): a namespace is a metadata module (`ns:native/linux/Gtk`), exporting the
+  // globals that module declares.
+  const NATIVE_PREFIX = 'ns:native/';
+  const PLATFORM = 'linux';
+  const views = new Map();
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  const parse = (specifier) => {
+    if (typeof specifier !== 'string' || !specifier.startsWith(NATIVE_PREFIX)) return null;
+    const parts = specifier.slice(NATIVE_PREFIX.length).split('/');
+    if (parts.length < 2 || parts.length > 3 || parts.includes('')) return null;
+    return { platform: parts[0], module: parts[1], name: parts[2] };
+  };
+
+  const member = (platform, module, name) => {
+    if (platform !== PLATFORM || typeof name !== 'string' || natives.nativeModule(name) !== module) return undefined;
+    try {
+      return g[name];
+    } catch {
+      return undefined;
+    }
+  };
+
+  const view = (platform, module) => {
+    const key = `${platform}/${module}`;
+    let ns = views.get(key);
+    if (ns) return ns;
+    const bind = (t, name) => {
+      const value = member(platform, module, name);
+      if (value !== undefined) Object.defineProperty(t, name, { value, writable: false, enumerable: false, configurable: false });
+      return value;
+    };
+    ns = natives.nativeNamespace ? natives.nativeNamespace(platform === PLATFORM ? module : null) : new Proxy({}, {
+      get: (t, name) => {
+        const value = t[name];
+        return value !== undefined || name in Object.prototype ? value : bind(t, name);
+      },
+      has: (t, name) => own(t, name) || name in Object.prototype || member(platform, module, name) !== undefined,
+      getOwnPropertyDescriptor: (t, name) => (own(t, name) || bind(t, name) !== undefined ? Reflect.getOwnPropertyDescriptor(t, name) : undefined),
+      set: () => false,
+      defineProperty: () => false,
+      deleteProperty: (t, name) => !(own(t, name) || member(platform, module, name) !== undefined),
+      setPrototypeOf: () => false,
+      preventExtensions: () => {
+        throw new TypeError(`A native namespace object cannot be made non-extensible: ${NATIVE_PREFIX}${key}`);
+      },
+    });
+    views.set(key, ns);
+    return ns;
+  };
+
+  const invalid = (specifier, Ctor) =>
+    new Ctor(`Invalid native namespace specifier '${specifier}': expected 'ns:native/<platform>/<namespace>' or 'ns:native/<platform>/<namespace>/<Name>'.`);
+
+  const namespaceOf = (specifier, Ctor) => {
+    const parsed = parse(specifier);
+    if (!parsed || parsed.name !== undefined) throw invalid(specifier, Ctor);
+    return view(parsed.platform, parsed.module);
+  };
+
+  const symbolOf = (specifier) => {
+    const parsed = parse(specifier);
+    if (!parsed || parsed.name === undefined) throw invalid(specifier, TypeError);
+    return { parsed, value: member(parsed.platform, parsed.module, parsed.name) };
+  };
+
+  register('ns:native', freeze({
+    namespace: (specifier) => namespaceOf(specifier, TypeError),
+    resolve(specifier) {
+      const { parsed, value } = symbolOf(specifier);
+      if (value === undefined) {
+        throw new Error(parsed.platform !== PLATFORM
+          ? `'${specifier}' names another platform's namespace; this runtime is '${PLATFORM}'.`
+          : `'${parsed.module}' does not export '${parsed.name}' in this app's metadata.`);
+      }
+      return value;
+    },
+    tryResolve: (specifier) => symbolOf(specifier).value,
+  }));
+
+  // `ns:native/...` modules aren't registry rows: the engines ask for them here.
+  Object.defineProperty(g, '__nsNativeNamespace', { value: (specifier) => namespaceOf(specifier, Error), configurable: true });
 });

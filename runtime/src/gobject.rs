@@ -115,6 +115,25 @@ impl Drop for Entry {
     }
 }
 
+/// `[initializer.args]` (rfcs#56), and the frozen options of every GObject's constructor that
+/// native code created.
+struct Initializer {
+    args: v8::Global<v8::Symbol>,
+    native: v8::Global<v8::Object>,
+}
+
+fn initializer<'a>(scope: &mut v8::PinScope<'_, '_>, st: &'a State) -> Option<&'a Initializer> {
+    if let Some(i) = st.gobjects.initializer.get() {
+        return Some(i);
+    }
+    let list = interop::gobject_hook(scope, "initializer", &[]).ok().flatten()?;
+    let list = v8::Local::<v8::Array>::try_from(list).ok()?;
+    let args = v8::Local::<v8::Symbol>::try_from(list.get_index(scope, 0)?).ok()?;
+    let native = list.get_index(scope, 1)?.to_object(scope)?;
+    let _ = st.gobjects.initializer.set(Initializer { args: v8::Global::new(scope, args), native: v8::Global::new(scope, native) });
+    st.gobjects.initializer.get()
+}
+
 #[derive(Default)]
 pub struct GObjects {
     classes: RefCell<Vec<Class>>,
@@ -133,6 +152,7 @@ pub struct GObjects {
     protos: RefCell<HashMap<GType, v8::Global<v8::Object>, nativescript_core::native::FxBuildHasher>>,
     /// struct name -> the GObject type or interface it names, 0 for other structs
     pointees: RefCell<HashMap<String, GType, nativescript_core::native::FxBuildHasher>>,
+    initializer: OnceCell<Initializer>,
     /// struct name -> its GType, found through `*_get_type` when not registered yet
     named: RefCell<HashMap<String, GType, nativescript_core::native::FxBuildHasher>>,
 }
@@ -461,7 +481,7 @@ pub fn construct_native<'s>(
     if gobj::is_abstract(gtype) {
         return Err(format!("{name} is abstract: extend it, or create one with a C constructor"));
     }
-    let address = create(scope, gtype, props)?;
+    let address = create(scope, st, gtype, props)?;
     if address == 0 {
         return Err(format!("failed to create a {name}"));
     }
@@ -511,7 +531,8 @@ pub fn instance<'s>(
     let cls = v8::Local::new(scope, &st.gobjects.classes.borrow()[def.class as usize].cls);
     st.gobjects.adopting.borrow_mut().push(v8::Global::new(scope, object));
     v8::tc_scope!(let tc, scope);
-    if cls.new_instance(tc, &[]).is_none() {
+    let options: Option<v8::Local<v8::Value>> = initializer(tc, st).map(|i| v8::Local::new(tc, &i.native).into());
+    if cls.new_instance(tc, options.as_slice()).is_none() {
         if let Some(exception) = tc.exception() {
             let message = tc.message();
             report_exception(tc, exception, message);
@@ -667,7 +688,7 @@ pub fn construct<'s>(
         }
     }
     st.gobjects.constructing.borrow_mut().push((gtype, None));
-    let created = create(scope, gtype, props);
+    let created = create(scope, st, gtype, props);
     let frame = st.gobjects.constructing.borrow_mut().pop();
     let address = created?;
     let object = match frame.and_then(|f| f.1) {
@@ -700,8 +721,18 @@ fn is_plain_object<'s>(scope: &mut v8::PinScope<'s, '_>, v: v8::Local<'s, v8::Va
     (proto.is_null() || proto == object_proto).then_some(o)
 }
 
-fn create<'s>(scope: &mut v8::PinScope<'s, '_>, gtype: GType, props: v8::Local<'s, v8::Value>) -> Result<usize, String> {
-    let Some(props) = is_plain_object(scope, props) else {
+/// A GObject of `gtype` with the construct properties in `props`: its `[initializer.args]` when it
+/// has one (rfcs#56), else its own string keys.
+fn create<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State, gtype: GType, props: v8::Local<'s, v8::Value>) -> Result<usize, String> {
+    let mut props = is_plain_object(scope, props);
+    if let (Some(o), Some(i)) = (props, initializer(scope, st)) {
+        let key = v8::Local::new(scope, &i.args);
+        if o.has_own_property(scope, key.into()).unwrap_or(false) {
+            let args = o.get(scope, key.into()).unwrap_or_else(|| v8::undefined(scope).into());
+            props = is_plain_object(scope, args);
+        }
+    }
+    let Some(props) = props else {
         return Ok(gobj::new_object(gtype, &[], &Values(Vec::new())));
     };
     let keys = props

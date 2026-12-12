@@ -256,6 +256,21 @@ unsafe extern "C" fn env_keys(env: napi_env, _: napi_callback_info) -> napi_valu
     js.array(&keys)
 }
 
+/// nativeModule(name): the metadata module that declares the global `name`, or undefined.
+unsafe extern "C" fn native_module(env: napi_env, info: napi_callback_info) -> napi_value {
+    use nativescript_metadata::MetaKind;
+    let st = crate::state::state(env);
+    let js = st.js();
+    let (a, ..) = cb_args::<1>(env, info);
+    let name = js.rust_string(a[0]).unwrap_or_default();
+    match st.meta.find_global(&name) {
+        Some(m) if !matches!(m.kind(), MetaKind::Interface | MetaKind::Protocol | MetaKind::Undefined) => {
+            js.string(m.module().name())
+        }
+        _ => js.undefined(),
+    }
+}
+
 /// Object handed to the JS preludes.
 /// setBuiltin(name, exports): an `ns:` / `node:` module
 unsafe extern "C" fn set_builtin(env: napi_env, info: napi_callback_info) -> napi_value {
@@ -289,6 +304,7 @@ pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
         ("setenv", setenv),
         ("envKeys", env_keys),
         ("setBuiltin", set_builtin),
+        ("nativeModule", native_module),
     ] {
         js.set(
             natives,

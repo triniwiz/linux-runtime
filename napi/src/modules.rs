@@ -33,8 +33,17 @@ pub fn set_builtin(js: Js, name: String, exports: napi_value) {
     }
 }
 
+/// A registered builtin, or the `ns:native/...` namespace builtins.js resolves; None with an
+/// exception pending when that throws.
 pub fn builtin(js: Js, name: &str) -> Option<napi_value> {
-    BUILTINS.with(|b| b.borrow().get(name).map(|r| js.deref(*r)))
+    if let Some(v) = BUILTINS.with(|b| b.borrow().get(name).map(|r| js.deref(*r))) {
+        return Some(v);
+    }
+    if !name.starts_with("ns:native/") {
+        return None;
+    }
+    let resolver = js.get(js.global(), "__nsNativeNamespace").ok()?;
+    js.call(resolver, js.undefined(), &[js.string(name)]).ok()
 }
 
 fn exports_of(js: Js, module: napi_value) -> Load<napi_value> {
@@ -144,7 +153,9 @@ pub fn load_addon(st: &State, path: &Path) -> Load<napi_value> {
 fn require_any(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> {
     if is_builtin(path) {
         let name = path.to_string_lossy();
-        return builtin(st.js(), &name).ok_or_else(|| Some(format!("No such built-in module: {name}")));
+        let js = st.js();
+        return builtin(js, &name)
+            .ok_or_else(|| (!js.is_exception_pending()).then(|| format!("No such built-in module: {name}")));
     }
     match format_of(path) {
         Format::CommonJs => require_cjs(st, path),
