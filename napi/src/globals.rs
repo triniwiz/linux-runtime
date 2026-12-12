@@ -1,5 +1,8 @@
 //! Lazy metadata globals: a Proxy in the global's prototype chain resolves
 //! unknown names; resolved values are memoized as own global properties.
+//! Engines that allow neither the Proxy nor `js_set_global_lookup` (a stock Hermes,
+//! whose global object has an immutable prototype) get one accessor per name
+//! instead ([`define_lazy`]).
 
 use crate::js::*;
 use crate::marshal::{self, Mem};
@@ -80,7 +83,14 @@ pub(crate) unsafe extern "C" fn lookup_get(env: napi_env, info: napi_callback_in
     let Ok(name) = js.rust_string(a[0]) else {
         return js.undefined();
     };
-    let Some(meta) = st.meta.find_global(&name) else {
+    get(st, &name)
+}
+
+/// The value of the metadata global `name`, memoized on the globals target.
+unsafe fn get(st: &State, name: &str) -> napi_value {
+    let js = st.js();
+    let env = js.0;
+    let Some(meta) = st.meta.find_global(name) else {
         return js.undefined();
     };
     let target = match st.globals_target.get() {
@@ -108,7 +118,7 @@ pub(crate) unsafe extern "C" fn lookup_get(env: napi_env, info: napi_callback_in
         napi_has_own_property(env, target, js.string(canonical), &mut own);
         if own {
             if let Ok(value) = js.get(target, canonical) {
-                define(&name, value);
+                define(name, value);
                 return value;
             }
         }
@@ -116,7 +126,7 @@ pub(crate) unsafe extern "C" fn lookup_get(env: napi_env, info: napi_callback_in
     match resolve(st, meta) {
         Ok(Some((value, memoize))) => {
             if memoize {
-                define(&name, value);
+                define(name, value);
                 if canonical != name {
                     define(canonical, value);
                 }
@@ -160,9 +170,83 @@ pub fn install(st: &State) -> JsResult<()> {
     }
     let hook = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"js_set_global_lookup".as_ptr()) };
     if hook.is_null() {
-        js.throw("this engine can't resolve globals from metadata");
-        return Err(Thrown);
+        // a struct or union is also a global by its C tag (`_GList` for `GList`)
+        let names = st.meta.iter().filter(|m| is_global(m.kind())).flat_map(|m| {
+            let tag = matches!(m.kind(), MetaKind::Struct | MetaKind::Union).then(|| m.name());
+            std::iter::once(m.js_name()).chain(tag)
+        });
+        define_lazy(st, names);
+        return Ok(());
     }
     let hook: GlobalLookup = unsafe { std::mem::transmute(hook) };
     ok(unsafe { hook(js.0, has, get) })
+}
+
+/// Defines each of `names` that is a metadata global, and not yet a global, as an accessor on the
+/// global object: the first read resolves it and, as the Proxy does, memoizes it as a data
+/// property; an assignment replaces it. Each accessor costs two functions, so an embedder that
+/// knows what its scripts read passes just those names. Returns how many it defined.
+pub fn define_lazy<'a>(st: &State, names: impl IntoIterator<Item = &'a str>) -> usize {
+    let js = st.js();
+    let global = js.global();
+    let mut descriptors = Vec::new();
+    for name in names {
+        if !st.meta.find_global(name).is_some_and(|m| is_global(m.kind())) {
+            continue;
+        }
+        let key = js.string(name);
+        let mut has = false;
+        unsafe { napi_has_property(js.0, global, key, &mut has) };
+        if has {
+            continue;
+        }
+        descriptors.push(napi_property_descriptor {
+            utf8name: null_mut(),
+            name: key,
+            method: None,
+            getter: Some(lazy_get),
+            setter: Some(lazy_set),
+            value: null_mut(),
+            // configurable, so the first read can replace it with the value
+            attributes: 4,
+            // the name, leaked: the accessor lives as long as the global
+            data: Box::into_raw(Box::new(name.to_owned())) as *mut std::ffi::c_void,
+        });
+    }
+    if !descriptors.is_empty() {
+        unsafe { napi_define_properties(js.0, global, descriptors.len(), descriptors.as_ptr()) };
+    }
+    descriptors.len()
+}
+
+unsafe fn lazy_name<'a>(env: napi_env, info: napi_callback_info, value: &mut napi_value) -> &'a str {
+    let mut argc = 1;
+    let mut data = null_mut();
+    napi_get_cb_info(env, info, &mut argc, value, null_mut(), &mut data);
+    &*(data as *const String)
+}
+
+unsafe extern "C" fn lazy_get(env: napi_env, info: napi_callback_info) -> napi_value {
+    let mut unused = null_mut();
+    let name = lazy_name(env, info, &mut unused);
+    get(state(env), name)
+}
+
+/// A script's own global of a C name: a writable, configurable data property, as with the Proxy.
+unsafe extern "C" fn lazy_set(env: napi_env, info: napi_callback_info) -> napi_value {
+    let js = Js(env);
+    let mut value = js.undefined();
+    let name = lazy_name(env, info, &mut value);
+    let desc = napi_property_descriptor {
+        utf8name: null_mut(),
+        name: js.string(name),
+        method: None,
+        getter: None,
+        setter: None,
+        value,
+        attributes: 1 | 4,
+        data: null_mut(),
+    };
+    napi_define_properties(env, js.global(), 1, &desc);
+    js.undefined()
 }
