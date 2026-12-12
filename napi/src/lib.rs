@@ -4,6 +4,8 @@
 
 #[cfg(not(feature = "engine"))]
 pub mod addon;
+#[cfg(not(feature = "engine"))]
+pub mod embed;
 mod app_bundle;
 #[cfg(feature = "engine")]
 pub mod cli;
