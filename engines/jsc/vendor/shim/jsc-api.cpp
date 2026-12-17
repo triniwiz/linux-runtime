@@ -322,6 +322,9 @@ class NativeInfo {
         NativeType _type;
 };
 
+static void AttachWrapperInfo(napi_env env, JSObjectRef instance);
+static void FinalizeWrapperInfo(JSObjectRef instance);
+
 class ConstructorInfo : public NativeInfo {
         public:
         static const NativeType StaticType = NativeType::Constructor;
@@ -454,6 +457,7 @@ class ConstructorInfo : public NativeInfo {
             napi_clear_last_error(info->_env);
 
             JSObjectRef instance{JSObjectMake(ctx, info->_class, nullptr)};
+            AttachWrapperInfo(info->_env, instance);
 
 //            JSObjectSetPrototype(ctx, instance, JSObjectGetPrototype(ctx, constructor));
 //
@@ -482,10 +486,14 @@ class ConstructorInfo : public NativeInfo {
 
         // JSObjectFinalizeCallback
         static void Finalize(JSObjectRef object) {
-            ConstructorInfo* info = NativeInfo::Get<ConstructorInfo>(object);
+            NativeInfo* info = NativeInfo::Get<NativeInfo>(object);
             if (!info) return;
+            if (info->Type() == NativeType::Wrapper) {
+                FinalizeWrapperInfo(object);
+                return;
+            }
             assert(info->Type() == NativeType::Constructor);
-            delete info;
+            delete static_cast<ConstructorInfo*>(info);
         }
 
         private:
@@ -766,6 +774,14 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
             return napi_ok;
         }
 
+        static void Attach(napi_env env, JSObjectRef instance) {
+            JSObjectSetPrivate(instance, new WrapperInfo(env, instance));
+        }
+
+        static void FinalizeInstance(JSObjectRef instance) {
+            Finalize(instance);
+        }
+
         void SetWrapFinalizer(napi_finalize cb, void* hint) {
             _wrapFinalize = cb;
             _wrapHint = hint;
@@ -790,6 +806,10 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
 
         private:
         static WrapperInfo* Lookup(napi_env env, JSObjectRef obj) {
+            NativeInfo* info{NativeInfo::Get<NativeInfo>(obj)};
+            if (info != nullptr && info->Type() == NativeType::Wrapper) {
+                return static_cast<WrapperInfo*>(info);
+            }
             return NativeInfo::GetNativeInfo<WrapperInfo>(env->context, obj, "[[jsc_wrapper_info]]");
         }
 
@@ -804,6 +824,14 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
         napi_type_tag _tag{};
         bool _tagged{};
 };
+
+static void AttachWrapperInfo(napi_env env, JSObjectRef instance) {
+    WrapperInfo::Attach(env, instance);
+}
+
+static void FinalizeWrapperInfo(JSObjectRef instance) {
+    WrapperInfo::FinalizeInstance(instance);
+}
 
 class ExternalArrayBufferInfo {
         public:
