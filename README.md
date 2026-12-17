@@ -304,6 +304,22 @@ script code runs; `--inspect` doesn't wait.
 CPU profiles show time spent in C under the C function's name. V8 names native functions when
 profiling starts, so a C function first used after the profile started is counted in its JS caller.
 
+Apps and plugins can implement protocol domains V8 doesn't have with `ns:inspector`:
+
+```js
+import { emit, handle, on, provide } from 'ns:inspector';
+
+provide('MyDomain');
+on('enable', 'MyDomain', (session) => session.emit('MyDomain.thingChanged', { name: 'first' }));
+handle('MyDomain.getThing', ({ name }, session, next) => (things.has(name) ? { thing: things.get(name) } : next()));
+emit('MyDomain.thingChanged', { name: 'second' });
+```
+
+Its commands reach `ns:inspector`'s handlers first, then a `__registerDomainDispatcher` object for
+the domain, then V8, which answers that it doesn't know them. One frontend connects at a time. On
+the Node-API engines, in workers and without `--inspect` the module loads, but no frontend can
+enable a domain.
+
 ## Release Builds
 
 Release executables have the development features (command line flags, environment overrides,

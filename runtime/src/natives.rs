@@ -229,7 +229,7 @@ fn inspector_active<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, mut r
     rv.set_bool(crate::inspector::is_active(&crate::state::state(scope)));
 }
 
-/// `(domain, dispatch)`: CDP messages for `domain` go to `dispatch(message)`.
+/// `(domain, dispatch)`: CDP messages for `domain` go to `dispatch(message, connectionId, mark)`.
 fn inspector_register<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {
     let domain = args.get(0).to_rust_string_lossy(scope);
     let Ok(f) = v8::Local::<v8::Function>::try_from(args.get(1)) else {
@@ -239,9 +239,41 @@ fn inspector_register<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv:
     crate::inspector::register_js_domain(&crate::state::state(scope), domain, f);
 }
 
+/// `(message, connectionId?)`: to that frontend only, else to the current one.
 fn inspector_send<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {
     let message = args.get(0).to_rust_string_lossy(scope);
-    crate::inspector::send_from_js(&crate::state::state(scope), message);
+    let connection = args
+        .get(1)
+        .is_number()
+        .then(|| args.get(1).number_value(scope))
+        .flatten();
+    crate::inspector::send_from_js(
+        &crate::state::state(scope),
+        message,
+        connection.map(|c| c as u64),
+    );
+}
+
+/// `(domain, connectionId, mark)`: a `__registerDomainDispatcher` enable succeeded, or a
+/// disable failed.
+fn inspector_enabled<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {
+    let domain = args.get(0).to_rust_string_lossy(scope);
+    let connection = args.get(1).number_value(scope).unwrap_or(0.0) as u64;
+    let mark = args.get(2).number_value(scope).unwrap_or(0.0) as u64;
+    let st = crate::state::state(scope);
+    crate::inspector::js_domain_enabled(scope, &st, &domain, connection, mark);
+}
+
+fn inspector_binding<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, mut rv: Rv<'s>) {
+    if let Some(binding) = crate::inspector::binding(scope) {
+        rv.set(binding.into());
+    }
+}
+
+fn inspector_module<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, mut rv: Rv<'s>) {
+    if let Some(f) = crate::inspector::module_function(scope) {
+        rv.set(f);
+    }
 }
 
 fn gc<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, _rv: Rv<'s>) {
@@ -312,6 +344,9 @@ pub fn create<'s>(scope: &mut v8::PinScope<'s, '_>, argv: &[String]) -> v8::Loca
     set!("inspectorActive", inspector_active);
     set!("inspectorRegister", inspector_register);
     set!("inspectorSend", inspector_send);
+    set!("inspectorEnabled", inspector_enabled);
+    set!("inspectorBinding", inspector_binding);
+    set!("inspectorModule", inspector_module);
     set!("cwd", cwd);
     set!("chdir", chdir);
     set!("getenv", getenv);
