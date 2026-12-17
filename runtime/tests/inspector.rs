@@ -251,3 +251,280 @@ fn debugger_pause_interrupts_busy_js() {
     assert_eq!(client.join().unwrap(), serde_json::json!(true));
     assert!(started.elapsed() >= std::time::Duration::from_secs(4));
 }
+
+/// A frontend that keeps every message, answering `call`s by id.
+struct Frontend {
+    ws: Ws,
+    next: u64,
+    seen: Vec<serde_json::Value>,
+}
+
+impl Frontend {
+    fn call(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        self.next += 1;
+        let id = self.next;
+        let msg = serde_json::json!({ "id": id, "method": method, "params": params });
+        self.ws
+            .send(tungstenite::Message::text(msg.to_string()))
+            .unwrap();
+        loop {
+            let reply: serde_json::Value =
+                serde_json::from_str(self.ws.read().unwrap().to_text().unwrap()).unwrap();
+            if reply["id"] == id {
+                return reply;
+            }
+            self.seen.push(reply);
+        }
+    }
+
+    fn evaluate(&mut self, expression: &str) -> serde_json::Value {
+        let r = self.call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        );
+        r["result"]["result"]["value"].clone()
+    }
+
+    fn events(&self, method: &str) -> Vec<serde_json::Value> {
+        self.seen
+            .iter()
+            .filter(|m| m["method"] == method)
+            .map(|m| m["params"].clone())
+            .collect()
+    }
+}
+
+#[test]
+fn ns_inspector_domains() {
+    let Some(mut rt) = runtime() else { return };
+    let port = free_port();
+    rt.start_inspector(port, false, "ns:inspector").unwrap();
+    rt.run_script(
+        r#"
+        // intrinsics app code patches before ns:inspector loads don't reach it
+        const set = Map.prototype.set, splice = Array.prototype.splice;
+        Map.prototype.set = Array.prototype.splice = () => { throw new Error('patched'); };
+        const ins = require('ns:inspector');
+        ins.handle('Thing.get', ({ name }, session, next) => (name === 'pass' ? next() : { value: name.toUpperCase() }));
+        Map.prototype.set = set;
+        Array.prototype.splice = splice;
+
+        globalThis.ins = ins;
+        globalThis.log = [];
+        ins.provide('Thing');
+        ins.on('enable', 'Thing', (session, params) => {
+          log.push(`enable ${JSON.stringify(params)}`);
+          session.emit('Thing.hello', { n: 1 });
+        });
+        ins.on('disable', 'Thing', () => log.push('disable'));
+        ins.on('close', (session) => { log.push(`close ${session.closed}`); globalThis.closed = true; });
+        ins.handle('Thing.later', async () => ({ late: true }));
+        ins.handle('Thing.fail', () => { throw new ins.ProtocolError(-32602, 'bad'); });
+        ins.handle('Thing.wrap', (params, session) => ({ remote: session.wrapObject({ a: 1 }, { objectGroup: 'g' }) }));
+        ins.handle('Thing.unwrap', ({ objectId }, session) => ({ a: session.unwrapObject(objectId).a }));
+        ins.handle('Thing.stack', function named() { return { top: ins.captureStackTrace().callFrames[0].functionName }; });
+        ins.handle('Thing.get', (params, session, next) => next(), { order: 'pre' });
+        class View {}
+        ins.subtype(View.prototype, 'node', { describe: () => { debugger; return 'View#main'; } });
+        globalThis.view = new View();
+        globalThis.View = View;
+        __registerDomainDispatcher('Legacy', class { enable() { return {}; } ping() { return { pong: true }; } });
+        ins.handle('Legacy.ping', (params, session, next) => next());
+        const stop = setTimeout(() => clearInterval(keep), 10000);
+        const keep = setInterval(() => {
+          if (globalThis.closed) {
+            clearInterval(keep);
+            clearTimeout(stop);
+          }
+        }, 20);
+        "#,
+        "ns-inspector.js",
+    )
+    .unwrap();
+
+    let client = std::thread::spawn(move || {
+        let mut f = Frontend {
+            ws: tungstenite::connect(ws_url(port)).unwrap().0,
+            next: 0,
+            seen: Vec::new(),
+        };
+        let mut results = Vec::new();
+        let mut check = |what: &str, actual: serde_json::Value, expected: serde_json::Value| {
+            results.push((what.to_owned(), actual, expected));
+        };
+        f.call("Runtime.enable", serde_json::json!({}));
+        f.call("Debugger.enable", serde_json::json!({}));
+
+        let r = f.call("Thing.enable", serde_json::json!({ "flag": true }));
+        check(
+            "enable is answered",
+            r["result"].clone(),
+            serde_json::json!({}),
+        );
+        check(
+            "enable listener's event",
+            serde_json::json!(f.events("Thing.hello")),
+            serde_json::json!([{ "n": 1 }]),
+        );
+        check(
+            "handler",
+            f.call("Thing.get", serde_json::json!({ "name": "x" }))["result"].clone(),
+            serde_json::json!({ "value": "X" }),
+        );
+        let r = f.call("Thing.get", serde_json::json!({ "name": "pass" }));
+        check(
+            "next() past the last handler reaches V8",
+            r["error"]["code"].clone(),
+            serde_json::json!(-32601),
+        );
+        check(
+            "async handler",
+            f.call("Thing.later", serde_json::json!({}))["result"].clone(),
+            serde_json::json!({ "late": true }),
+        );
+        let r = f.call("Thing.fail", serde_json::json!({}));
+        check(
+            "ProtocolError",
+            r["error"].clone(),
+            serde_json::json!({ "code": -32602, "message": "bad" }),
+        );
+        let remote = f.call("Thing.wrap", serde_json::json!({}))["result"]["remote"].clone();
+        check(
+            "wrapObject",
+            remote["type"].clone(),
+            serde_json::json!("object"),
+        );
+        let r = f.call(
+            "Thing.unwrap",
+            serde_json::json!({ "objectId": remote["objectId"] }),
+        );
+        check(
+            "unwrapObject",
+            r["result"].clone(),
+            serde_json::json!({ "a": 1 }),
+        );
+        check(
+            "captureStackTrace starts at the caller",
+            f.call("Thing.stack", serde_json::json!({}))["result"]["top"].clone(),
+            serde_json::json!("named"),
+        );
+
+        let r = f.call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": "view" }),
+        );
+        check(
+            "subtype",
+            serde_json::json!([
+                r["result"]["result"]["subtype"],
+                r["result"]["result"]["description"]
+            ]),
+            serde_json::json!(["node", "View#main"]),
+        );
+        check(
+            "describe never paused",
+            serde_json::json!(f.events("Debugger.paused").len()),
+            serde_json::json!(0),
+        );
+        let r = f.call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": "View.prototype" }),
+        );
+        check(
+            "a class's prototype is no instance",
+            r["result"]["result"]["subtype"].clone(),
+            serde_json::Value::Null,
+        );
+
+        check(
+            "legacy object after next()",
+            f.call("Legacy.ping", serde_json::json!({}))["result"].clone(),
+            serde_json::json!({ "pong": true }),
+        );
+        check(
+            "legacy object without the method",
+            f.call("Legacy.nope", serde_json::json!({}))["error"]["code"].clone(),
+            serde_json::json!(-32601),
+        );
+        f.call("Legacy.enable", serde_json::json!({}));
+        f.call("Early.enable", serde_json::json!({}));
+        check(
+            "enables before provide() count",
+            f.evaluate("ins.provide('Legacy'); ins.provide('Early'); [ins.isEnabled('Legacy'), ins.isEnabled('Early'), ins.isEnabled('Other')]"),
+            serde_json::json!([true, true, false]),
+        );
+        check(
+            "unknown domain",
+            f.call("Nobody.thing", serde_json::json!({}))["error"]["code"].clone(),
+            serde_json::json!(-32601),
+        );
+        f.call("Thing.disable", serde_json::json!({}));
+        check(
+            "listeners",
+            f.evaluate("log"),
+            serde_json::json!(["enable {\"flag\":true}", "disable"]),
+        );
+        check(
+            "sessions",
+            f.evaluate("ins.sessions().length"),
+            serde_json::json!(1),
+        );
+
+        // a later `debugger;` still pauses: describe put the frontend's setting back
+        f.ws.send(tungstenite::Message::text(
+            serde_json::json!({ "id": 900, "method": "Runtime.evaluate", "params": { "expression": "debugger; 1" } }).to_string(),
+        ))
+        .unwrap();
+        check(
+            "pauses after describe",
+            on_pause(&mut f.ws, "2 + 2"),
+            serde_json::json!(4),
+        );
+        f.ws.close(None).unwrap();
+        while f.ws.read().is_ok() {}
+        results
+    });
+
+    rt.run_event_loop().unwrap();
+    for (what, actual, expected) in client.join().unwrap() {
+        assert_eq!(actual, expected, "{what}");
+    }
+    assert_eq!(rt.eval_to_string("log.at(-1)").unwrap(), "close true");
+}
+
+#[test]
+fn ns_inspector_commands_while_paused() {
+    let Some(mut rt) = runtime() else { return };
+    let port = free_port();
+    rt.start_inspector(port, false, "paused").unwrap();
+    rt.run_script(
+        r#"
+        const ins = require('ns:inspector');
+        ins.handle('Thing.now', () => ({ now: 'paused' }));
+        setTimeout(() => { debugger; }, 300);
+        "#,
+        "paused-domains.js",
+    )
+    .unwrap();
+    let client = std::thread::spawn(move || {
+        let mut ws = tungstenite::connect(ws_url(port)).unwrap().0;
+        send(&mut ws, 1, "Debugger.enable");
+        let mut answer = None;
+        loop {
+            let msg: serde_json::Value =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            if msg["method"] == "Debugger.paused" {
+                send(&mut ws, 2, "Thing.now");
+            }
+            if msg["id"] == 2 {
+                answer = Some(msg["result"]["now"].clone());
+                send(&mut ws, 3, "Debugger.resume");
+            }
+            if msg["id"] == 3 {
+                return answer;
+            }
+        }
+    });
+    rt.run_event_loop().unwrap();
+    assert_eq!(client.join().unwrap(), Some(serde_json::json!("paused")));
+}

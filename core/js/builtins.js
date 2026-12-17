@@ -60,6 +60,76 @@
   }
   register('node:url', freeze({ fileURLToPath, pathToFileURL }));
 
+  // ns:inspector loads on first use, but its intrinsics are taken now, before
+  // app code could patch them.
+  const intrinsics = {
+    Error, Map, Set, String, TypeError,
+    ArrayIsArray: Array.isArray,
+    JSONStringify: JSON.stringify,
+    NumberIsInteger: Number.isInteger,
+    ObjectDefineProperty: Object.defineProperty,
+    ObjectFreeze: Object.freeze,
+    PromiseResolve: Promise.resolve,
+    SymbolDispose: Symbol.dispose,
+  };
+  const methods = {
+    ArrayPrototypeIndexOf: Array.prototype.indexOf,
+    ArrayPrototypePush: Array.prototype.push,
+    ArrayPrototypeSlice: Array.prototype.slice,
+    ArrayPrototypeSplice: Array.prototype.splice,
+    FunctionPrototypeApply: Function.prototype.apply,
+    FunctionPrototypeCall: Function.prototype.call,
+    MapPrototypeDelete: Map.prototype.delete,
+    MapPrototypeGet: Map.prototype.get,
+    MapPrototypeSet: Map.prototype.set,
+    PromisePrototypeThen: Promise.prototype.then,
+    RegExpPrototypeTest: RegExp.prototype.test,
+    SetIteratorPrototypeNext: Object.getPrototypeOf(new Set().values()).next,
+    SetPrototypeAdd: Set.prototype.add,
+    SetPrototypeDelete: Set.prototype.delete,
+    SetPrototypeHas: Set.prototype.has,
+    SetPrototypeValues: Set.prototype.values,
+    StringPrototypeIndexOf: String.prototype.indexOf,
+    StringPrototypeSlice: String.prototype.slice,
+  };
+  const { bind, call } = Function.prototype;
+  const { hrtime, print } = natives;
+  const dateNow = Date.now;
+  const engineDomains = ['Runtime', 'Debugger', 'Profiler', 'HeapProfiler', 'Console', 'Schema'];
+  natives.setBuiltinLoader('ns:inspector', () => {
+    const uncurryThis = bind.bind(call);
+    const primordials = { ...intrinsics, PromiseResolve: bind.call(intrinsics.PromiseResolve, Promise) };
+    for (const name in methods) primordials[name] = uncurryThis(methods[name]);
+    const none = () => {};
+    const unavailable = () => {
+      throw new Error('The inspector is not available');
+    };
+    const binding = {
+      available: false,
+      attach: unavailable,
+      passOn: none,
+      addSubtype: () => 0,
+      removeSubtype: none,
+      connections: () => [],
+      send: none,
+      wrapObject: unavailable,
+      unwrapObject: unavailable,
+      releaseObjectGroup: unavailable,
+      addInspectedObject: unavailable,
+      captureStackTrace: none,
+      checkDomain(name) {
+        if (engineDomains.includes(name)) throw new Error(`The ${name} domain is implemented by the runtime`);
+      },
+      monotonicTime: () => Number(hrtime() / 1000n) / 1e6,
+      wallTime: () => dateNow() / 1000,
+      logError: (text) => print(2, `ns:inspector: ${text}`),
+      ...natives.inspectorBinding?.(),
+    };
+    const exports = {};
+    natives.inspectorModule()(exports, binding, freeze(primordials));
+    return exports;
+  });
+
   // ns:module: V8 carries the dev natives itself, the Node-API runner hands them out on first use
   const dev = natives.devHost ? () => natives.devHost() : natives.devConfigure ? () => natives : null;
   if (!dev) return;

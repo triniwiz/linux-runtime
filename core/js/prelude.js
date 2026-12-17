@@ -359,21 +359,37 @@
   (() => {
     const domains = new Map();
     const send = (message) => natives.inspectorSend?.(message);
-    const route = (text) => {
+    // false passes the command on to V8, which answers that it doesn't know it
+    const route = (text, connection, mark) => {
       const { id, method, params } = JSON.parse(text);
       const dot = method.indexOf('.');
-      const target = domains.get(method.slice(0, dot));
-      const fn = target?.[method.slice(dot + 1)];
-      const reply = (body) => send(JSON.stringify({ id, ...body }));
-      const fail = (e) => reply({ error: { code: -32000, message: String(e?.message ?? e) } });
-      if (typeof fn !== 'function') {
-        return reply({ error: { code: -32601, message: `'${method}' wasn't found` } });
-      }
+      const domain = method.slice(0, dot);
+      const command = method.slice(dot + 1);
+      const target = domains.get(domain);
+      const fn = target?.[command];
+      if (typeof fn !== 'function') return false;
+      // ns:inspector counts the frontend as having the domain enabled
+      const settled = (ok) => {
+        if (command === 'enable' ? ok : command === 'disable' && !ok) natives.inspectorEnabled(domain, connection, mark);
+      };
+      const reply = (body) => natives.inspectorSend(JSON.stringify({ id, ...body }), connection);
+      const fail = (e) => {
+        settled(false);
+        reply({ error: { code: -32000, message: String(e?.message ?? e) } });
+      };
+      const done = (result) => {
+        settled(true);
+        reply({ result: result ?? {} });
+      };
+      // a synchronous answer also works at a breakpoint, where promise callbacks don't run
       try {
-        Promise.resolve(fn.call(target, params)).then((result) => reply({ result: result ?? {} }), fail);
+        const result = fn.call(target, params);
+        if (typeof result?.then === 'function') Promise.resolve(result).then(done, fail);
+        else done(result);
       } catch (e) {
         fail(e);
       }
+      return true;
     };
     define('__registerDomainDispatcher', (domain, klass) => {
       if (!natives.inspectorActive?.()) return;

@@ -22,6 +22,8 @@ pub type AddonInit = unsafe extern "C" fn(napi_env, napi_value) -> napi_value;
 thread_local! {
     /// `ns:` / `node:` builtin modules, registered by the builtins prelude
     static BUILTINS: RefCell<HashMap<String, napi_ref>> = RefCell::new(HashMap::new());
+    /// builtins made on first use (`ns:inspector`)
+    static BUILTIN_LOADERS: RefCell<HashMap<String, napi_ref>> = RefCell::new(HashMap::new());
     /// set by napi_module_register while an addon is dlopen()ed
     pub static PENDING_MODULE: std::cell::Cell<Option<AddonInit>> = const { std::cell::Cell::new(None) };
 }
@@ -33,11 +35,27 @@ pub fn set_builtin(js: Js, name: String, exports: napi_value) {
     }
 }
 
+pub fn set_builtin_loader(js: Js, name: String, loader: napi_value) {
+    let r = js.reference(loader, 1);
+    if let Some(old) = BUILTIN_LOADERS.with(|b| b.borrow_mut().insert(name, r)) {
+        js.delete_ref(old);
+    }
+}
+
 /// A registered builtin, or the `ns:native/...` namespace builtins.js resolves; None with an
 /// exception pending when that throws.
 pub fn builtin(js: Js, name: &str) -> Option<napi_value> {
     if let Some(v) = BUILTINS.with(|b| b.borrow().get(name).map(|r| js.deref(*r))) {
         return Some(v);
+    }
+    if let Some(loader) = BUILTIN_LOADERS.with(|b| b.borrow_mut().remove(name)) {
+        let Ok(exports) = js.call(js.deref(loader), js.undefined(), &[]) else {
+            BUILTIN_LOADERS.with(|b| b.borrow_mut().insert(name.to_owned(), loader));
+            return None;
+        };
+        js.delete_ref(loader);
+        set_builtin(js, name.to_owned(), exports);
+        return Some(exports);
     }
     if !name.starts_with("ns:native/") {
         return None;

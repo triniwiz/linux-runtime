@@ -280,6 +280,25 @@ unsafe extern "C" fn set_builtin(env: napi_env, info: napi_callback_info) -> nap
     std::ptr::null_mut()
 }
 
+/// setBuiltinLoader(name, load): a builtin whose exports `load()` makes on first use
+unsafe extern "C" fn set_builtin_loader(env: napi_env, info: napi_callback_info) -> napi_value {
+    let js = Js(env);
+    let (a, ..) = cb_args::<2>(env, info);
+    crate::modules::set_builtin_loader(js, js.to_string(a[0]), a[1]);
+    std::ptr::null_mut()
+}
+
+/// The ns:inspector module, as `(exports, binding, primordials) => void`.
+unsafe extern "C" fn inspector_module(env: napi_env, _info: napi_callback_info) -> napi_value {
+    let js = Js(env);
+    let source = concat!(
+        "(function (exports, binding, primordials) {\n",
+        include_str!("../../core/js/inspector.js"),
+        "\n})"
+    );
+    crate::run_script(js, source, "nativescript:inspector").unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(feature = "module_runner")]
 unsafe extern "C" fn dev_host(env: napi_env, _info: napi_callback_info) -> napi_value {
     crate::esm::dev_host(crate::state::state(env)).unwrap_or(std::ptr::null_mut())
@@ -304,6 +323,8 @@ pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
         ("setenv", setenv),
         ("envKeys", env_keys),
         ("setBuiltin", set_builtin),
+        ("setBuiltinLoader", set_builtin_loader),
+        ("inspectorModule", inspector_module),
         ("nativeModule", native_module),
     ] {
         js.set(

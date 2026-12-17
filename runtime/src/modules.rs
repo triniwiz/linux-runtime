@@ -25,6 +25,8 @@ pub struct ModuleMap {
     cjs: HashMap<PathBuf, v8::Global<v8::Object>>,
     /// `ns:module`, `node:module`
     builtin: HashMap<String, v8::Global<v8::Object>>,
+    /// builtins made on first use (`ns:inspector`)
+    builtin_loaders: HashMap<String, v8::Global<v8::Function>>,
     native_namespace: Option<v8::Global<v8::ObjectTemplate>>,
 }
 
@@ -434,6 +436,18 @@ fn builtin<'s>(
         return Ok(v8::Local::new(scope, o));
     }
     let missing = || Some(format!("No such built-in module: {name}"));
+    let loader = st.modules.borrow_mut().builtin_loaders.remove(name.as_ref());
+    if let Some(loader) = loader {
+        let f = v8::Local::new(scope, &loader);
+        let recv = v8::undefined(scope).into();
+        let Some(exports) = f.call(scope, recv, &[]).and_then(|e| v8::Local::<v8::Object>::try_from(e).ok()) else {
+            st.modules.borrow_mut().builtin_loaders.insert(name.into_owned(), loader);
+            return Err(None);
+        };
+        let global = v8::Global::new(scope, exports);
+        st.modules.borrow_mut().builtin.insert(name.into_owned(), global);
+        return Ok(exports);
+    }
     if !name.starts_with("ns:native/") {
         return Err(missing());
     }
@@ -1016,6 +1030,14 @@ fn dev_set_builtin<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv
     }
 }
 
+fn set_builtin_loader<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {
+    let name = args.get(0).to_rust_string_lossy(scope);
+    if let Ok(f) = v8::Local::<v8::Function>::try_from(args.get(1)) {
+        let f = v8::Global::new(scope, f);
+        state(scope).modules.borrow_mut().builtin_loaders.insert(name, f);
+    }
+}
+
 pub fn install_hmr<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, v8::Object>) {
     macro_rules! set {
         ($name:literal, $f:expr) => {{
@@ -1035,6 +1057,7 @@ pub fn install_hmr<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, 
     set!("devLoaded", dev_loaded);
     set!("devCreateRequire", dev_create_require);
     set!("setBuiltin", dev_set_builtin);
+    set!("setBuiltinLoader", set_builtin_loader);
     set!("nativeModule", native_module);
     set!("nativeNamespace", native_namespace);
     set!("devSetBootComplete", dev_set_boot_complete);
