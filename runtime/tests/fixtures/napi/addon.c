@@ -58,29 +58,124 @@ static void CounterFinalize(napi_env env, void* data, void* hint) {
   finalized++;
 }
 
+static const napi_type_tag counter_tag = {0x9c1d6a5e3f2b4c71ULL, 0x8e0f7a6b5c4d3e2fULL};
+static napi_ref counter_ctor = NULL;
+static int from_factory = 0;
+
 static napi_value CounterNew(napi_env env, napi_callback_info info) {
   napi_value self;
   CHECK(napi_get_cb_info(env, info, NULL, NULL, &self, NULL));
+  // napi-rs constructs instances for native return values this way and wraps them itself
+  if (from_factory) return NULL;
   Counter* c = calloc(1, sizeof(Counter));
-  CHECK(napi_wrap(env, self, c, CounterFinalize, NULL, NULL));
+  if (napi_wrap(env, self, c, CounterFinalize, NULL, NULL) != napi_ok) {
+    free(c);
+    napi_throw_error(env, "E_NAPI", "napi_wrap failed");
+    return NULL;
+  }
+  CHECK(napi_type_tag_object(env, self, &counter_tag));
   return self;
 }
 
+static Counter* ThisCounter(napi_env env, napi_callback_info info) {
+  napi_value self;
+  bool tagged = false;
+  Counter* c = NULL;
+  if (napi_get_cb_info(env, info, NULL, NULL, &self, NULL) != napi_ok ||
+      napi_check_object_type_tag(env, self, &counter_tag, &tagged) != napi_ok || !tagged ||
+      napi_unwrap(env, self, (void**)&c) != napi_ok) {
+    napi_throw_type_error(env, "E_NOT_COUNTER", "not a Counter");
+    return NULL;
+  }
+  return c;
+}
+
 static napi_value CounterInc(napi_env env, napi_callback_info info) {
-  napi_value self, r;
-  Counter* c;
-  CHECK(napi_get_cb_info(env, info, NULL, NULL, &self, NULL));
-  CHECK(napi_unwrap(env, self, (void**)&c));
+  napi_value r;
+  Counter* c = ThisCounter(env, info);
+  if (!c) return NULL;
   CHECK(napi_create_int32(env, ++c->value, &r));
   return r;
 }
 
 static napi_value CounterValue(napi_env env, napi_callback_info info) {
-  napi_value self, r;
-  Counter* c;
-  CHECK(napi_get_cb_info(env, info, NULL, NULL, &self, NULL));
-  CHECK(napi_unwrap(env, self, (void**)&c));
+  napi_value r;
+  Counter* c = ThisCounter(env, info);
+  if (!c) return NULL;
   CHECK(napi_create_int32(env, c->value, &r));
+  return r;
+}
+
+static napi_value IsCounter(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, r;
+  bool tagged;
+  CHECK(napi_get_cb_info(env, info, &argc, &arg, NULL, NULL));
+  CHECK(napi_check_object_type_tag(env, arg, &counter_tag, &tagged));
+  CHECK(napi_get_boolean(env, tagged, &r));
+  return r;
+}
+
+static napi_value CounterFrom(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, ctor, instance;
+  int32_t start;
+  CHECK(napi_get_cb_info(env, info, &argc, &arg, NULL, NULL));
+  CHECK(napi_get_value_int32(env, arg, &start));
+  CHECK(napi_get_reference_value(env, counter_ctor, &ctor));
+  from_factory = 1;
+  napi_status status = napi_new_instance(env, ctor, 0, NULL, &instance);
+  from_factory = 0;
+  CHECK(status);
+  Counter* c = calloc(1, sizeof(Counter));
+  c->value = start;
+  if (napi_wrap(env, instance, c, CounterFinalize, NULL, NULL) != napi_ok) {
+    free(c);
+    napi_throw_error(env, "E_NAPI", "napi_wrap failed");
+    return NULL;
+  }
+  CHECK(napi_type_tag_object(env, instance, &counter_tag));
+  return instance;
+}
+
+static napi_status SetInt(napi_env env, napi_value obj, const char* key, int32_t value) {
+  napi_value v;
+  napi_status status = napi_create_int32(env, value, &v);
+  return status == napi_ok ? napi_set_named_property(env, obj, key, v) : status;
+}
+
+static napi_status SetBool(napi_env env, napi_value obj, const char* key, bool value) {
+  napi_value v;
+  napi_status status = napi_get_boolean(env, value, &v);
+  return status == napi_ok ? napi_set_named_property(env, obj, key, v) : status;
+}
+
+static napi_value WrapSemantics(napi_env env, napi_callback_info info) {
+  static int first, second;
+  static const napi_type_tag other_tag = {1, 2};
+  napi_value obj, plain, r;
+  void* out = NULL;
+  bool tagged;
+  CHECK(napi_create_object(env, &obj));
+  CHECK(napi_create_object(env, &plain));
+  CHECK(napi_create_object(env, &r));
+  CHECK(SetInt(env, r, "wrap", napi_wrap(env, obj, &first, NULL, NULL, NULL)));
+  CHECK(SetInt(env, r, "wrapAgain", napi_wrap(env, obj, &second, NULL, NULL, NULL)));
+  CHECK(SetBool(env, r, "unwrapPlain", napi_unwrap(env, plain, &out) == napi_ok));
+  CHECK(napi_unwrap(env, obj, &out));
+  CHECK(SetBool(env, r, "keepsFirst", out == &first));
+  CHECK(napi_check_object_type_tag(env, obj, &counter_tag, &tagged));
+  CHECK(SetBool(env, r, "taggedBefore", tagged));
+  CHECK(SetInt(env, r, "tag", napi_type_tag_object(env, obj, &counter_tag)));
+  CHECK(SetInt(env, r, "tagAgain", napi_type_tag_object(env, obj, &other_tag)));
+  CHECK(napi_check_object_type_tag(env, obj, &counter_tag, &tagged));
+  CHECK(SetBool(env, r, "tagged", tagged));
+  CHECK(napi_check_object_type_tag(env, obj, &other_tag, &tagged));
+  CHECK(SetBool(env, r, "otherTag", tagged));
+  CHECK(SetInt(env, r, "removeWrap", napi_remove_wrap(env, obj, &out)));
+  CHECK(SetInt(env, r, "wrapAfterRemove", napi_wrap(env, obj, &second, NULL, NULL, NULL)));
+  CHECK(napi_unwrap(env, obj, &out));
+  CHECK(SetBool(env, r, "rewrapped", out == &second));
   return r;
 }
 
@@ -208,6 +303,20 @@ static napi_value Describe(napi_env env, napi_callback_info info) {
   return r;
 }
 
+static void DeleteRefOnFinalize(napi_env env, void* data, void* hint) {
+  napi_delete_reference(env, *(napi_ref*)data);
+  free(data);
+}
+
+// The finalizer deletes the reference that keeps its external alive, which an env teardown has to allow
+static napi_value HoldUntilExit(napi_env env, napi_callback_info info) {
+  napi_value ext;
+  napi_ref* ref = malloc(sizeof(napi_ref));
+  CHECK(napi_create_external(env, ref, DeleteRefOnFinalize, NULL, &ext));
+  CHECK(napi_create_reference(env, ext, 1, ref));
+  return NULL;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
       {"add", NULL, Add, NULL, NULL, NULL, napi_default, NULL},
@@ -223,6 +332,10 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"store", NULL, Store, NULL, NULL, NULL, napi_default, NULL},
       {"load", NULL, Load, NULL, NULL, NULL, napi_default, NULL},
       {"describe", NULL, Describe, NULL, NULL, NULL, napi_default, NULL},
+      {"counterFrom", NULL, CounterFrom, NULL, NULL, NULL, napi_default, NULL},
+      {"isCounter", NULL, IsCounter, NULL, NULL, NULL, napi_default, NULL},
+      {"wrapSemantics", NULL, WrapSemantics, NULL, NULL, NULL, napi_default, NULL},
+      {"holdUntilExit", NULL, HoldUntilExit, NULL, NULL, NULL, napi_default, NULL},
   };
   napi_property_descriptor counter_props[] = {
       {"inc", NULL, CounterInc, NULL, NULL, NULL, napi_default_method, NULL},
@@ -231,6 +344,7 @@ static napi_value Init(napi_env env, napi_value exports) {
   napi_value counter;
   CHECK(napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props));
   CHECK(napi_define_class(env, "Counter", NAPI_AUTO_LENGTH, CounterNew, NULL, 2, counter_props, &counter));
+  CHECK(napi_create_reference(env, counter, 1, &counter_ctor));
   CHECK(napi_set_named_property(env, exports, "Counter", counter));
   return exports;
 }

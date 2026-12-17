@@ -8,6 +8,11 @@ try { addon.callWith21(() => { throw new Error('from js'); }); } catch (e) { res
 const c = new addon.Counter();
 c.inc(); c.inc();
 results.counter = [c.inc(), c.value, c instanceof addon.Counter];
+const fromNative = addon.counterFrom(5);
+results.fromNative = [fromNative.inc(), fromNative.value, fromNative instanceof addon.Counter];
+results.typeTag = [c, fromNative, {}, Object.create(c)].map(addon.isCounter);
+results.wrapSemantics = addon.wrapSemantics();
+addon.holdUntilExit();
 const ext = addon.externalBuffer();
 const before = new TextDecoder().decode(ext);
 addon.mutateShared();

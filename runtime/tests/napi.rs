@@ -55,6 +55,13 @@ fn addon() {
             "error": ["boom from C", "E_BOOM"],
             "jsError": "from js",
             "counter": [3, 3, true],
+            "fromNative": [6, 6, true],
+            "typeTag": [true, true, false, false],
+            "wrapSemantics": {
+                "wrap": 0, "wrapAgain": 1, "unwrapPlain": false, "keepsFirst": true,
+                "taggedBefore": false, "tag": 0, "tagAgain": 1, "tagged": true, "otherTag": false,
+                "removeWrap": 0, "wrapAfterRemove": 0, "rewrapped": true
+            },
             "zeroCopy": ["zero-copy", "Zero-copy"],
             "sum": [6, 99],
             "reference": { "kept": true },
