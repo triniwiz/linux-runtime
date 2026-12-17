@@ -474,6 +474,9 @@ class ConstructorInfo : public NativeInfo {
                 info->_env->last_exception = nullptr;
             }
 
+            if (result == nullptr || !JSValueIsObject(ctx, ToJSValue(result))) {
+                return instance;
+            }
             return ToJSObject(info->_env, result);
         }
 

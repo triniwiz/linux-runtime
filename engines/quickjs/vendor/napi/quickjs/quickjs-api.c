@@ -3409,11 +3409,12 @@ CallConstructor(JSContext *context, JSValueConst newTarget, int argc, JSValueCon
 
     napi_value result = constructorInfo->callback(env, &callbackInfo);
 
+    bool construct = !JS_IsUndefined(newTarget);
     JSValue returnValue = JS_UNDEFINED;
-
-    if (result) {
-        returnValue = *((JSValue *) result);
-        JS_DupValue(env->context, returnValue);
+    if (result && (!construct || JS_IsObject(*((JSValue *) result)))) {
+        returnValue = JS_DupValue(context, *((JSValue *) result));
+    } else if (construct) {
+        returnValue = JS_DupValue(context, thisValue);
     }
     JS_FreeValue(env->context, thisValue);
 
