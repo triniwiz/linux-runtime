@@ -317,6 +317,25 @@ static napi_value HoldUntilExit(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+static napi_value ArrayBuffersWithoutData(napi_env env, napi_callback_info info) {
+  napi_value empty, sized, view, r, v;
+  size_t len;
+  CHECK(napi_create_arraybuffer(env, 0, NULL, &empty));
+  CHECK(napi_create_arraybuffer(env, 16, NULL, &sized));
+  CHECK(napi_create_typedarray(env, napi_uint8_array, 0, empty, 0, &view));
+  CHECK(napi_create_array_with_length(env, 3, &r));
+  CHECK(napi_get_arraybuffer_info(env, empty, NULL, &len));
+  CHECK(napi_create_uint32(env, (uint32_t)len, &v));
+  CHECK(napi_set_element(env, r, 0, v));
+  CHECK(napi_get_arraybuffer_info(env, sized, NULL, &len));
+  CHECK(napi_create_uint32(env, (uint32_t)len, &v));
+  CHECK(napi_set_element(env, r, 1, v));
+  CHECK(napi_get_typedarray_info(env, view, NULL, &len, NULL, NULL, NULL));
+  CHECK(napi_create_uint32(env, (uint32_t)len, &v));
+  CHECK(napi_set_element(env, r, 2, v));
+  return r;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
       {"add", NULL, Add, NULL, NULL, NULL, napi_default, NULL},
@@ -336,6 +355,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"isCounter", NULL, IsCounter, NULL, NULL, NULL, napi_default, NULL},
       {"wrapSemantics", NULL, WrapSemantics, NULL, NULL, NULL, napi_default, NULL},
       {"holdUntilExit", NULL, HoldUntilExit, NULL, NULL, NULL, napi_default, NULL},
+      {"arrayBuffersWithoutData", NULL, ArrayBuffersWithoutData, NULL, NULL, NULL, napi_default, NULL},
   };
   napi_property_descriptor counter_props[] = {
       {"inc", NULL, CounterInc, NULL, NULL, NULL, napi_default_method, NULL},

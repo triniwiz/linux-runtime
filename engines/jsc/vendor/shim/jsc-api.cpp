@@ -2505,12 +2505,12 @@ napi_status napi_create_arraybuffer(napi_env env,
     CHECK_ENV(env);
     CHECK_ARG(env, result);
 
-    // [linux port] zero-filled, as in Node
-    *data = calloc(byte_length ? byte_length : 1, 1);
+    // [linux port] zero-filled, as in Node; `data` may be NULL
+    void* bytes = calloc(byte_length ? byte_length : 1, 1);
     JSValueRef exception{};
     *result = ToNapi(JSObjectMakeArrayBufferWithBytesNoCopy(
             env->context,
-            *data,
+            bytes,
             byte_length,
                      [](void* bytes, void* deallocatorContext) {
         free(bytes);
@@ -2519,6 +2519,9 @@ napi_status napi_create_arraybuffer(napi_env env,
             &exception));
     CHECK_JSC(env, exception);
 
+    if (data != nullptr) {
+        *data = bytes;
+    }
     return napi_ok;
 }
 
