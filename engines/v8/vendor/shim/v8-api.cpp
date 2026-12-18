@@ -620,6 +620,7 @@ namespace v8impl {
             v8::Local<v8::Value> value = v8impl::V8LocalValueFromJsValue(js_object);
             RETURN_STATUS_IF_FALSE(env, value->IsObject(), napi_invalid_arg);
             v8::Local<v8::Object> obj = value.As<v8::Object>();
+            RETURN_STATUS_IF_FALSE(env, GetWrap(env, obj) == nullptr, napi_invalid_arg);
 
             v8impl::Reference *reference = nullptr;
             if (result != nullptr) {

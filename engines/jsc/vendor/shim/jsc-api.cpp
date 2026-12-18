@@ -322,6 +322,9 @@ class NativeInfo {
         NativeType _type;
 };
 
+static void AttachWrapperInfo(napi_env env, JSObjectRef instance);
+static void FinalizeWrapperInfo(JSObjectRef instance);
+
 class ConstructorInfo : public NativeInfo {
         public:
         static const NativeType StaticType = NativeType::Constructor;
@@ -454,6 +457,7 @@ class ConstructorInfo : public NativeInfo {
             napi_clear_last_error(info->_env);
 
             JSObjectRef instance{JSObjectMake(ctx, info->_class, nullptr)};
+            AttachWrapperInfo(info->_env, instance);
 
 //            JSObjectSetPrototype(ctx, instance, JSObjectGetPrototype(ctx, constructor));
 //
@@ -474,15 +478,22 @@ class ConstructorInfo : public NativeInfo {
                 info->_env->last_exception = nullptr;
             }
 
+            if (result == nullptr || !JSValueIsObject(ctx, ToJSValue(result))) {
+                return instance;
+            }
             return ToJSObject(info->_env, result);
         }
 
         // JSObjectFinalizeCallback
         static void Finalize(JSObjectRef object) {
-            ConstructorInfo* info = NativeInfo::Get<ConstructorInfo>(object);
+            NativeInfo* info = NativeInfo::Get<NativeInfo>(object);
             if (!info) return;
+            if (info->Type() == NativeType::Wrapper) {
+                FinalizeWrapperInfo(object);
+                return;
+            }
             assert(info->Type() == NativeType::Constructor);
-            delete info;
+            delete static_cast<ConstructorInfo*>(info);
         }
 
         private:
@@ -737,24 +748,19 @@ class ExternalInfo: public BaseInfoT<ExternalInfo, NativeType::External> {
 class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
         public:
         static napi_status Wrap(napi_env env, napi_value object, WrapperInfo** result) {
-            WrapperInfo* info{};
-
-            napi_value propertyKey = ToNapi(JSValueMakeString(env->context, Key("[[jsc_wrapper_info]]")));
-            bool hasOwnProperty;
-            napi_has_own_property(env, object, propertyKey, &hasOwnProperty);
-
-            if (hasOwnProperty) {
-                return napi_generic_failure;
-//                CHECK_NAPI(Unwrap(env, object, &info));
-            }
+            JSObjectRef obj{ToJSObject(env, object)};
+            WrapperInfo* info{Lookup(env, obj)};
 
             if (info == nullptr) {
-                info = new WrapperInfo(env);
+                info = new WrapperInfo(env, obj);
                 if (info == nullptr) {
                     return napi_set_last_error(env, napi_generic_failure);
                 }
 
-                NativeInfo::SetNativeInfoKey(env->context, ToJSObject(env, object), info->_class, ToJSValue(propertyKey), info);
+                NativeInfo::SetNativeInfo(env->context, obj, info->_class, "[[jsc_wrapper_info]]", info);
+            } else if (info->_object != obj) {
+                // a set can't shadow the read-only key of a wrapped prototype
+                return napi_set_last_error(env, napi_generic_failure);
             }
 
             *result = info;
@@ -762,15 +768,70 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
         }
 
         static napi_status Unwrap(napi_env env, napi_value object, WrapperInfo** result) {
-            *result = NativeInfo::GetNativeInfo<WrapperInfo>(env->context, ToJSObject(env, object), "[[jsc_wrapper_info]]");
+            JSObjectRef obj{ToJSObject(env, object)};
+            WrapperInfo* info{Lookup(env, obj)};
+            *result = info != nullptr && info->_object == obj ? info : nullptr;
             return napi_ok;
         }
 
-        private:
-        WrapperInfo(napi_env env)
-        : BaseInfoT{env, "Native (Wrapper)"} {
+        static void Attach(napi_env env, JSObjectRef instance) {
+            JSObjectSetPrivate(instance, new WrapperInfo(env, instance));
         }
+
+        static void FinalizeInstance(JSObjectRef instance) {
+            Finalize(instance);
+        }
+
+        void SetWrapFinalizer(napi_finalize cb, void* hint) {
+            _wrapFinalize = cb;
+            _wrapHint = hint;
+        }
+
+        bool TypeTag(const napi_type_tag& tag) {
+            if (_tagged) return false;
+            _tag = tag;
+            _tagged = true;
+            return true;
+        }
+
+        bool HasTypeTag(const napi_type_tag& tag) const {
+            return _tagged && _tag.lower == tag.lower && _tag.upper == tag.upper;
+        }
+
+        ~WrapperInfo() {
+            if (_wrapFinalize != nullptr && _data != nullptr) {
+                _wrapFinalize(_env, _data, _wrapHint);
+            }
+        }
+
+        private:
+        static WrapperInfo* Lookup(napi_env env, JSObjectRef obj) {
+            NativeInfo* info{NativeInfo::Get<NativeInfo>(obj)};
+            if (info != nullptr && info->Type() == NativeType::Wrapper) {
+                return static_cast<WrapperInfo*>(info);
+            }
+            return NativeInfo::GetNativeInfo<WrapperInfo>(env->context, obj, "[[jsc_wrapper_info]]");
+        }
+
+        WrapperInfo(napi_env env, JSObjectRef object)
+        : BaseInfoT{env, "Native (Wrapper)"}
+        , _object{object} {
+        }
+
+        JSObjectRef _object;
+        napi_finalize _wrapFinalize{};
+        void* _wrapHint{};
+        napi_type_tag _tag{};
+        bool _tagged{};
 };
+
+static void AttachWrapperInfo(napi_env env, JSObjectRef instance) {
+    WrapperInfo::Attach(env, instance);
+}
+
+static void FinalizeWrapperInfo(JSObjectRef instance) {
+    WrapperInfo::FinalizeInstance(instance);
+}
 
 class ExternalArrayBufferInfo {
         public:
@@ -2163,17 +2224,14 @@ napi_status napi_wrap(napi_env env,
         CHECK_ARG(env, finalize_cb);
     }
 
+    RETURN_STATUS_IF_FALSE(env, JSValueIsObject(env->context, ToJSValue(js_object)), napi_object_expected);
+
     WrapperInfo* info{};
     CHECK_NAPI(WrapperInfo::Wrap(env, js_object, &info));
     RETURN_STATUS_IF_FALSE(env, info->Data() == nullptr, napi_invalid_arg);
 
     info->Data(native_object);
-
-    if (finalize_cb != nullptr) {
-        info->AddFinalizer([finalize_cb, finalize_hint](WrapperInfo* info) {
-            finalize_cb(info->Env(), info->Data(), finalize_hint);
-        });
-    }
+    info->SetWrapFinalizer(finalize_cb, finalize_hint);
 
     if (result != nullptr) {
         CHECK_NAPI(napi_create_reference(env, js_object, 0, result));
@@ -2185,6 +2243,7 @@ napi_status napi_wrap(napi_env env,
 napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
     CHECK_ENV(env);
     CHECK_ARG(env, js_object);
+    RETURN_STATUS_IF_FALSE(env, JSValueIsObject(env->context, ToJSValue(js_object)), napi_object_expected);
 
     WrapperInfo* info{};
     CHECK_NAPI(WrapperInfo::Unwrap(env, js_object, &info));
@@ -2197,15 +2256,17 @@ napi_status napi_unwrap(napi_env env, napi_value js_object, void** result) {
 napi_status napi_remove_wrap(napi_env env, napi_value js_object, void** result) {
     CHECK_ENV(env);
     CHECK_ARG(env, js_object);
-
-    // Once an object is wrapped, it stays wrapped in order to support finalizer callbacks.
+    RETURN_STATUS_IF_FALSE(env, JSValueIsObject(env->context, ToJSValue(js_object)), napi_object_expected);
 
     WrapperInfo* info{};
     CHECK_NAPI(WrapperInfo::Unwrap(env, js_object, &info));
     RETURN_STATUS_IF_FALSE(env, info != nullptr && info->Data() != nullptr, napi_invalid_arg);
 
-    *result = info->Data();
+    if (result != nullptr) {
+        *result = info->Data();
+    }
     info->Data(nullptr);
+    info->SetWrapFinalizer(nullptr, nullptr);
 
     return napi_ok;
 }
@@ -2883,6 +2944,34 @@ napi_status napi_add_finalizer(napi_env env,
         CHECK_NAPI(napi_create_reference(env, js_object, 0, result));
     }
 
+    return napi_ok;
+}
+
+napi_status napi_type_tag_object(napi_env env, napi_value object, const napi_type_tag* type_tag) {
+    CHECK_ENV(env);
+    CHECK_ARG(env, object);
+    CHECK_ARG(env, type_tag);
+    RETURN_STATUS_IF_FALSE(env, JSValueIsObject(env->context, ToJSValue(object)), napi_object_expected);
+
+    WrapperInfo* info{};
+    CHECK_NAPI(WrapperInfo::Wrap(env, object, &info));
+    RETURN_STATUS_IF_FALSE(env, info->TypeTag(*type_tag), napi_invalid_arg);
+    return napi_ok;
+}
+
+napi_status napi_check_object_type_tag(napi_env env,
+                                       napi_value object,
+                                       const napi_type_tag* type_tag,
+                                       bool* result) {
+    CHECK_ENV(env);
+    CHECK_ARG(env, object);
+    CHECK_ARG(env, type_tag);
+    CHECK_ARG(env, result);
+    RETURN_STATUS_IF_FALSE(env, JSValueIsObject(env->context, ToJSValue(object)), napi_object_expected);
+
+    WrapperInfo* info{};
+    CHECK_NAPI(WrapperInfo::Unwrap(env, object, &info));
+    *result = info != nullptr && info->HasTypeTag(*type_tag);
     return napi_ok;
 }
 

@@ -3409,11 +3409,12 @@ CallConstructor(JSContext *context, JSValueConst newTarget, int argc, JSValueCon
 
     napi_value result = constructorInfo->callback(env, &callbackInfo);
 
+    bool construct = !JS_IsUndefined(newTarget);
     JSValue returnValue = JS_UNDEFINED;
-
-    if (result) {
-        returnValue = *((JSValue *) result);
-        JS_DupValue(env->context, returnValue);
+    if (result && (!construct || JS_IsObject(*((JSValue *) result)))) {
+        returnValue = JS_DupValue(context, *((JSValue *) result));
+    } else if (construct) {
+        returnValue = JS_DupValue(context, thisValue);
     }
     JS_FreeValue(env->context, thisValue);
 
@@ -4311,12 +4312,20 @@ napi_status qjs_free_napi_env(napi_env env) {
         }
     }
 
-    // Free all references
-    napi_ref ref, temp;
-    LIST_FOREACH_SAFE(ref, &env->referencesList, node, temp) {
+    // finalizers may delete references until the runtime is freed, so free them in qjs_free_runtime
+    LIST_HEAD(, napi_ref__) pending;
+    LIST_INIT(&pending);
+    napi_ref ref;
+    while ((ref = LIST_FIRST(&env->referencesList)) != NULL) {
         LIST_REMOVE(ref, node);
-        JS_FreeValue(env->context, ref->value);
-        mi_free(ref);
+        LIST_INSERT_HEAD(&pending, ref, node);
+    }
+    while ((ref = LIST_FIRST(&pending)) != NULL) {
+        LIST_REMOVE(ref, node);
+        LIST_INSERT_HEAD(&env->referencesList, ref, node);
+        JSValue value = ref->value;
+        ref->value = JS_UNDEFINED;
+        JS_FreeValue(env->context, value);
     }
 
     // Free Reference Symbol
@@ -4374,9 +4383,13 @@ napi_status qjs_free_runtime(napi_runtime runtime) {
 
     JS_FreeRuntime(runtime->runtime);
 
+    napi_ref ref, temp;
+    LIST_FOREACH_SAFE(ref, &env->referencesList, node, temp) {
+        mi_free(ref);
+    }
     mi_free(env);
 
-    return napi_clear_last_error(env);
+    return napi_ok;
 }
 
 
