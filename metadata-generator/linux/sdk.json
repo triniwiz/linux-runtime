@@ -113,6 +113,21 @@
       ]
     },
     {
+      "name": "libcrypto",
+      "umbrella": [
+        "include/ns-openssl"
+      ],
+      "include": [
+        "include"
+      ],
+      "link": [
+        "crypto"
+      ],
+      "headers": [
+        "ns-openssl/sha.h"
+      ]
+    },
+    {
       "name": "zlib",
       "pkg-config": [
         "zlib"
