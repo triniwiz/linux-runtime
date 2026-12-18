@@ -864,8 +864,15 @@ fn interop_string_from_cstring<'s>(
             CStr::from_ptr(addr as *const libc::c_char).to_bytes()
         }
     };
-    let s = String::from_utf8_lossy(bytes);
-    rv.set(v8::String::new(scope, &s).unwrap().into());
+    let s = if bytes.is_ascii() {
+        v8::String::new_from_one_byte(scope, bytes, v8::NewStringType::Normal)
+    } else {
+        v8::String::new_from_utf8(scope, bytes, v8::NewStringType::Normal)
+    };
+    match s {
+        Some(s) => rv.set(s.into()),
+        None => throw_error(scope, "interop.stringFromCString: string too long"),
+    }
 }
 
 /// `interop.callback(fn, { returns, args })`: C function pointer calling `fn`

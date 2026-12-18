@@ -143,7 +143,8 @@ def main():
     for m in modules:
         # explicit directories: the host copy wins (it's found first by clang),
         # the sysroot is only searched after the system directories
-        dirs = [d if os.path.exists(d) or not sysroot else sysroot + d for d in m.get("umbrella", [])]
+        dirs = [os.path.join(HERE, d) if not os.path.isabs(d) else d for d in m.get("umbrella", [])]
+        dirs = [d if os.path.exists(d) or not sysroot else sysroot + d for d in dirs]
         for pkg in m.get("pkg-config", []):
             dirs += own_dirs(pkg)
         # nothing of its own: the directory of a header it lists, shared with a requirement
@@ -204,6 +205,7 @@ def main():
 
     flags = []
     for m in modules:
+        flags += [f"-I{os.path.join(HERE, d)}" for d in m.get("include", [])]
         for pkg in m.get("pkg-config", []):
             flags += [f"-I{d}" for d in pc.include_dirs(pkg)]
             flags += pc.defines(pkg)

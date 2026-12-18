@@ -263,6 +263,36 @@ fn strings_ownership() {
 }
 
 #[test]
+fn string_from_cstring_encodings() {
+    run(r#"
+      const ascii = g_strdup("plain ascii");
+      eq(interop.stringFromCString(ascii), "plain ascii", "ascii");
+      eq(interop.stringFromCString(ascii, 5), "plain", "explicit length");
+      g_free(ascii);
+      const utf8 = g_strdup("caf\u00e9 \u65e5\u672c \ud83d\ude00");
+      eq(interop.stringFromCString(utf8), "caf\u00e9 \u65e5\u672c \ud83d\ude00", "utf-8");
+      g_free(utf8);
+      const bad = interop.alloc(4);
+      memcpy(bad, new Uint8Array([0x61, 0xff, 0x62, 0]), 4);
+      eq(interop.stringFromCString(bad), "a\ufffdb", "invalid utf-8 is replaced");
+      const big = "x".repeat(70000);
+      const dup = g_strdup(big);
+      eq(interop.stringFromCString(dup) === big, true, "large ascii");
+      g_free(dup);
+    "#);
+}
+
+#[test]
+fn libcrypto_sha256() {
+    run(r#"
+      const md = new Uint8Array(SHA256_DIGEST_LENGTH);
+      SHA256(new TextEncoder().encode("abc"), 3, md);
+      eq(Array.from(md, (b) => b.toString(16).padStart(2, "0")).join(""),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA256(abc)");
+    "#);
+}
+
+#[test]
 fn explicit_callbacks_and_release() {
     run(r#"
       const cmp = (a, b) => new interop.Reference(interop.types.int32, a).value - new interop.Reference(interop.types.int32, b).value;
