@@ -62,6 +62,7 @@ fn addon() {
                 "taggedBefore": false, "tag": 0, "tagAgain": 1, "tagged": true, "otherTag": false,
                 "removeWrap": 0, "wrapAfterRemove": 0, "rewrapped": true
             },
+            "arrayBuffersWithoutData": [0, 16, 0],
             "zeroCopy": ["zero-copy", "Zero-copy"],
             "sum": [6, 99],
             "reference": { "kept": true },
