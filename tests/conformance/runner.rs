@@ -8,9 +8,15 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().find(|p| p.join("tests/conformance/harness.js").exists()).unwrap().to_path_buf()
 }
 
+/// harmonyos/scripts/test.sh builds the addon, the ICU library and the metadata.
+const OHOS: bool = cfg!(target_env = "ohos");
+
 /// The addon used by napi-addon.js, `None` without a C compiler.
 fn build_addon(repo: &Path) -> Option<()> {
     let fixtures = repo.join("runtime/tests/fixtures/napi");
+    if OHOS {
+        return fixtures.join("build/addon.node").exists().then_some(());
+    }
     std::fs::create_dir_all(fixtures.join("build")).ok()?;
     let status = Command::new("cc")
         .args(["-shared", "-fPIC", "-O2", "-DNODE_GYP_MODULE_NAME=addon", "-I"])
@@ -24,13 +30,16 @@ fn build_addon(repo: &Path) -> Option<()> {
     status.success().then_some(())
 }
 
-/// @nativescript/linux-icu's library for the V8 engines (web-intl.js), `None` without a C
+/// The ICU data library for the V8 engines (web-intl.js), `None` without a C
 /// compiler. One folder per engine binary: the engines' suites run at the same time.
 fn build_icu(repo: &Path, bin: &str) -> Option<PathBuf> {
+    let arch = if cfg!(target_arch = "x86_64") { "x64" } else { "arm64" };
+    if OHOS {
+        return Some(repo.join("target/icu").join(arch).join("libnativescript_icu.so")).filter(|p| p.exists());
+    }
     let name = Path::new(bin).file_name()?.to_string_lossy().into_owned();
     let out = repo.join("target/icu-test").join(name);
     let status = Command::new("bash").arg(repo.join("scripts/build-icu.sh")).arg(&out).current_dir(repo).status().ok()?;
-    let arch = if cfg!(target_arch = "x86_64") { "x64" } else { "arm64" };
     status.success().then(|| out.join(arch).join("libnativescript_icu.so"))
 }
 
@@ -71,6 +80,7 @@ fn run_script(bin: &str, meta: &Path, script: &Path, http: &str, icu: Option<&Pa
     }
     let mut child = command
         .env("NS_TEST_HTTP", http)
+        .env("NS_TEST_PLATFORM", if OHOS { "harmonyos" } else { "linux" })
         // `gc()` for tests of GC-driven behavior (V8 engines; the others skip those parts)
         .env("NS_V8_FLAGS", "--expose-gc")
         .arg("--metadata")
@@ -102,7 +112,12 @@ fn run_script(bin: &str, meta: &Path, script: &Path, http: &str, icu: Option<&Pa
 
 pub fn run_suite(bin: &str) {
     let repo = repo();
-    let meta = repo.join(format!("metadata-generator/tests/TestOutput/metadata-{}.bin", std::env::consts::ARCH));
+    let arch = std::env::consts::ARCH;
+    let meta = repo.join(if OHOS {
+        format!("target/metadata/{arch}/metadata.bin")
+    } else {
+        format!("metadata-generator/tests/TestOutput/metadata-{arch}.bin")
+    });
     if !meta.exists() {
         eprintln!("skipping: {} not found", meta.display());
         return;
@@ -112,7 +127,7 @@ pub fn run_suite(bin: &str) {
     let has_addon = build_addon(&repo).is_some();
     let icu = build_icu(&repo, bin);
     let mut scripts: Vec<(PathBuf, Option<String>)> = Vec::new();
-    for (sub, failing) in [("", false), ("fail", true)] {
+    for (sub, failing) in [("", false), (if OHOS { "ohos" } else { "linux" }, false), ("fail", true)] {
         for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();

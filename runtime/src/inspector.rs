@@ -2,6 +2,8 @@
 
 use crate::event_loop::{post, post_state, with_js, with_js_final};
 use crate::state::State;
+use nativescript_core::main_loop::MainLoop;
+use nativescript_core::platform::TITLE;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -706,7 +708,7 @@ pub fn start(st: &Rc<State>, port: u16, title: &str) -> Result<(), String> {
     eprintln!(
         "Open chrome://inspect or devtools://devtools/bundled/js_app.html?ws=127.0.0.1:{port}/{id}"
     );
-    let context = st.main_context.context;
+    let main_loop = st.main_loop.clone();
     let title = title.to_owned();
     let interrupt = Interrupt {
         isolate: isolate.thread_safe_handle(),
@@ -717,7 +719,7 @@ pub fn start(st: &Rc<State>, port: u16, title: &str) -> Result<(), String> {
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 serve(
-                    stream, port, &id, &title, context, &inbox, &outbox, &interrupt,
+                    stream, port, &id, &title, &main_loop, &inbox, &outbox, &interrupt,
                 );
             }
         })
@@ -1294,7 +1296,7 @@ fn serve(
     port: u16,
     id: &str,
     title: &str,
-    context: usize,
+    main_loop: &MainLoop,
     inbox: &Arc<Inbox>,
     outbox: &Arc<Mutex<Option<Sender<String>>>>,
     interrupt: &Interrupt,
@@ -1324,7 +1326,7 @@ fn serve(
         match path.trim_end_matches('/') {
             "/json" | "/json/list" => {
                 let body = serde_json::json!([{
-                    "description": "NativeScript Linux runtime",
+                    "description": format!("NativeScript {TITLE} runtime"),
                     "devtoolsFrontendUrl": format!("devtools://devtools/bundled/js_app.html?experiments=true&v8only=true&ws={target}"),
                     "id": id,
                     "title": title,
@@ -1337,7 +1339,7 @@ fn serve(
             "/json/version" => http(
                 &mut stream,
                 "200 OK",
-                r#"{"Browser":"NativeScript-Linux/0.1","Protocol-Version":"1.3"}"#,
+                &format!(r#"{{"Browser":"NativeScript-{TITLE}/0.1","Protocol-Version":"1.3"}}"#),
             ),
             _ => http(&mut stream, "404 Not Found", "{}"),
         }
@@ -1359,7 +1361,7 @@ fn serve(
     let (tx, rx) = channel::<String>();
     *outbox.lock().unwrap() = Some(tx);
     // create the session on the JS thread
-    post_state(context, Box::new(move |st| connect(st, connection)));
+    post_state(main_loop, Box::new(move |st| connect(st, connection)));
     let _ = stream.set_read_timeout(Some(Duration::from_millis(10)));
     loop {
         loop {
@@ -1385,7 +1387,7 @@ fn serve(
                     .unwrap()
                     .push_back((connection, t.to_string()));
                 inbox.ready.notify_all();
-                post(context, false, Box::new(|_, st| pump(st)));
+                post(main_loop, false, Box::new(|_, st| pump(st)));
             }
             Ok(tungstenite::Message::Close(_)) => break,
             Ok(_) => {}
@@ -1400,5 +1402,5 @@ fn serve(
     *outbox.lock().unwrap() = None;
     inbox.connected.store(false, Ordering::SeqCst);
     inbox.ready.notify_all();
-    post_state(context, Box::new(move |st| disconnect(st, connection)));
+    post_state(main_loop, Box::new(move |st| disconnect(st, connection)));
 }

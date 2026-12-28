@@ -1,11 +1,10 @@
 use nativescript_runtime::{MetaFile, Runtime};
 use std::path::PathBuf;
 
+mod common;
+
 fn run(source: &str) {
-    let meta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let meta = common::metadata();
     if !meta.exists() {
         return;
     }

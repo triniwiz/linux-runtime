@@ -11,7 +11,7 @@ pub fn main(engine: &str) -> ExitCode {
     main_with_flags(engine, |_| {})
 }
 
-/// [`main`] for engines taking V8 flags (`linux.v8Flags`), applied before the runtime starts.
+/// [`main`] for engines taking V8 flags (`v8Flags` in the app's package.json), applied before the runtime starts.
 pub fn main_with_flags(engine: &str, set_flags: fn(&str)) -> ExitCode {
     #[cfg(feature = "compat")]
     crate::compat::keep();

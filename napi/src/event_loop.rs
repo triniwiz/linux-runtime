@@ -1,18 +1,18 @@
-//! Event loop on GLib's main context, as in the V8 runtime.
+//! Timers and jobs on the thread's `MainLoop`, as in the V8 runtime.
 
 use crate::js::*;
 use crate::state::{current, state, State};
 use crate::sys::*;
-use nativescript_core::glib::*;
+use nativescript_core::main_loop::MainLoop;
 use std::ptr::null_mut;
+use std::time::Duration;
 
 pub struct Timer {
     env: napi_env,
     function: napi_ref,
     args: Vec<napi_ref>,
     repeat: bool,
-    /// GSource*, we hold a reference
-    source: usize,
+    source: u64,
 }
 
 impl Drop for Timer {
@@ -22,7 +22,6 @@ impl Drop for Timer {
         for a in &self.args {
             js.delete_ref(*a);
         }
-        unsafe { g_source_unref(self.source as gpointer) };
     }
 }
 
@@ -78,7 +77,7 @@ pub fn checkpoint(st: &State) {
     }
     // after the jobs: engines may run finalizers there (Hermes)
     crate::state::drain_adopted(st);
-    crate::gobject::drain(st);
+    crate::platform::drain(st);
     let flush = st.flush_rejections.get();
     if !flush.is_null() {
         let _ = js.call(js.deref(flush), js.undefined(), &[]);
@@ -91,47 +90,32 @@ pub fn schedule_jobs(st: &State) {
     if st.jobs_scheduled.replace(true) {
         return;
     }
-    unsafe extern "C" fn run(_: gpointer) -> gboolean {
+    // native code may run a loop of its own inside ours
+    st.main_loop.innermost().post(|| {
         if let Some(st) = current() {
             with_js(st, |_| {});
         }
-        0
-    }
-    unsafe {
-        // the context dispatching this callback (a nested loop may iterate another one)
-        let source = g_main_current_source();
-        let context = if source.is_null() {
-            null_mut()
-        } else {
-            g_source_get_context(source)
-        };
-        let context = if context.is_null() {
-            st.main_context.context
-        } else {
-            context as usize
-        };
-        queue(context, run, null_mut());
-    }
+    });
 }
 
 pub fn alive(st: &State) -> bool {
-    !st.timers.borrow().is_empty() || st.loop_refs.get() > 0 || st.jobs_scheduled.get()
+    !st.timers.borrow().is_empty() || st.loop_refs.get() > 0 || st.jobs_scheduled.get() || crate::platform::alive(st)
 }
 
-/// Runs the GLib main context until no timers / references are left.
+/// Runs the loop until no timers / references are left.
 pub fn run(st: &State) {
     with_js(st, |_| {});
     while alive(st) {
-        unsafe { g_main_context_iteration(st.main_context.context as gpointer, 1) };
+        st.main_loop.iterate(true);
     }
 }
 
-unsafe extern "C" fn timer_fired(data: gpointer) -> gboolean {
-    let id = data as usize as u32;
-    let Some(st) = current() else { return 0 };
+/// Returns whether the timer repeats.
+fn timer_fired(id: u32) -> bool {
+    let Some(st) = current() else { return false };
     let (function, args, repeat) = {
         let timers = st.timers.borrow();
-        let Some(t) = timers.get(&id) else { return 0 };
+        let Some(t) = timers.get(&id) else { return false };
         (t.function, t.args.clone(), t.repeat)
     };
     // a one-shot timer's refs must outlive the call
@@ -146,7 +130,7 @@ unsafe extern "C" fn timer_fired(data: gpointer) -> gboolean {
     });
     drop(one_shot);
     // clearInterval() from the callback removes the timer
-    (repeat && st.timers.borrow().contains_key(&id)) as gboolean
+    repeat && st.timers.borrow().contains_key(&id)
 }
 
 unsafe fn add_timer(env: napi_env, info: napi_callback_info, repeat: bool) -> napi_value {
@@ -178,16 +162,13 @@ unsafe fn add_timer(env: napi_env, info: napi_callback_info, repeat: bool) -> na
     let id = st.next_timer.get().wrapping_add(1).max(1);
     st.next_timer.set(id);
     let interval = (delay as u32).max(repeat as u32);
-    let source = g_timeout_source_new(interval);
-    g_source_set_priority(source, G_PRIORITY_DEFAULT);
-    g_source_set_callback(source, timer_fired, id as usize as gpointer, None);
-    g_source_attach(source, st.main_context.context as gpointer);
+    let source = st.main_loop.add_timer(Duration::from_millis(interval.into()), Box::new(move || timer_fired(id)));
     let timer = Timer {
         env,
         function: js.reference(argv[0], 1),
         args: argv.iter().skip(2).map(|a| js.reference(*a, 1)).collect(),
         repeat,
-        source: source as usize,
+        source,
     };
     st.timers.borrow_mut().insert(id, timer);
     js.uint(id)
@@ -207,7 +188,7 @@ unsafe extern "C" fn clear_timer(env: napi_env, info: napi_callback_info) -> nap
     let id = st.js().f64_of(a[0]).unwrap_or(0.0) as u32;
     let timer = st.timers.borrow_mut().remove(&id);
     if let Some(timer) = timer {
-        g_source_destroy(timer.source as gpointer);
+        st.main_loop.remove_timer(timer.source);
     }
     null_mut()
 }
@@ -276,29 +257,17 @@ pub fn install(st: &State, global: napi_value) -> JsResult<()> {
     Ok(())
 }
 
-/// Runs `f` on the JS thread owning `context` (from any thread), then
-/// drains jobs. `release` drops a loop reference taken with `loop_ref`.
-pub fn post(context: usize, release: bool, f: Box<dyn FnOnce(&State) + Send>) {
-    struct Job {
-        release: bool,
-        f: Box<dyn FnOnce(&State) + Send>,
-    }
-    unsafe extern "C" fn dispatch(data: gpointer) -> gboolean {
-        let job = Box::from_raw(data as *mut Job);
+/// Runs `f` on the JS thread of `main_loop` (from any thread), then drains jobs.
+/// `release` drops a loop reference taken with [`hold`].
+pub fn post(main_loop: &MainLoop, release: bool, f: Box<dyn FnOnce(&State) + Send>) {
+    main_loop.post(move || {
         if let Some(st) = current() {
-            if job.release {
+            if release {
                 st.loop_refs.set((st.loop_refs.get() - 1).max(0));
             }
-            let f = job.f;
             with_js(st, |_| f(st));
         }
-        0
-    }
-    queue(
-        context,
-        dispatch,
-        Box::into_raw(Box::new(Job { release, f })) as gpointer,
-    );
+    });
 }
 
 /// Keeps the loop alive until a matching `post(.., release = true, ..)`.
@@ -306,23 +275,13 @@ pub fn hold(st: &State) {
     st.loop_refs.set(st.loop_refs.get() + 1);
 }
 
-/// SIGUSR1 calls `global.__onLiveSync()` (the CLI signals after syncing files).
-pub fn install_livesync_signal() {
-    use nativescript_core::nsbundle::{fuses, Fuse};
-    // release builds: no LiveSync hook (any same-user process could reset the UI)
-    if !fuses::get().is_on(Fuse::EnvOverrides) {
-        return;
-    }
-    fn fire() {
-        if let Some(st) = current() {
-            with_js(st, |js| {
-                if let Ok(f) = js.get(js.global(), "__onLiveSync") {
-                    if js.type_of(f) == FUNCTION {
-                        let _ = js.call(f, js.undefined(), &[]);
-                    }
-                }
-            });
+/// Calls `global.__onLiveSync()`, the hook @nativescript/core installs.
+pub fn livesync(st: &State) {
+    with_js(st, |js| {
+        if let Ok(f) = js.get(js.global(), "__onLiveSync") {
+            if js.type_of(f) == FUNCTION {
+                let _ = js.call(f, js.undefined(), &[]);
+            }
         }
-    }
-    nativescript_core::glib::on_signal(libc::SIGUSR1, fire);
+    });
 }

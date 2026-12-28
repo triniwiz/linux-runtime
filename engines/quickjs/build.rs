@@ -35,8 +35,12 @@ fn main() {
         .compile("quickjs");
     // napi_* must stay in the binary for addons: link the shim whole.
     // clang: the shim uses compound literals in static initializers (gcc rejects them)
-    cc_build()
-        .compiler("clang")
+    let ohos = std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "ohos";
+    let mut shim = cc_build();
+    if !ohos {
+        shim.compiler("clang");
+    }
+    shim
         .include(&qjs)
         .include(napi.join("common"))
         .include(napi.join("quickjs"))
@@ -48,8 +52,11 @@ fn main() {
         .warnings(false)
         .link_lib_modifier("+whole-archive")
         .compile("quickjs_napi");
-    cc_build()
-        .cpp(true)
+    let mut jsr = cc_build();
+    if ohos {
+        jsr.cpp_link_stdlib(None);
+    }
+    jsr.cpp(true)
         .include(&qjs)
         .include(napi.join("common"))
         .include(napi.join("quickjs"))
@@ -62,7 +69,12 @@ fn main() {
         .compile("quickjs_jsr");
     // exports napi_* to addons and keeps the whole-archive shim
     println!("cargo:rustc-link-arg-bins=-rdynamic");
-    println!("cargo:rustc-link-lib=stdc++");
+    if ohos {
+        println!("cargo:rustc-link-arg=-lc++_static");
+        println!("cargo:rustc-link-arg=-lc++abi");
+    } else {
+        println!("cargo:rustc-link-lib=stdc++");
+    }
     println!("cargo:rustc-link-lib=m");
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-changed=csrc");

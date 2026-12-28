@@ -1,11 +1,9 @@
 use nativescript_runtime::{MetaFile, Runtime};
-use std::path::PathBuf;
+
+mod common;
 
 fn run(source: &str) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let path = common::metadata();
     if !path.exists() {
         return;
     }
@@ -16,6 +14,8 @@ fn run(source: &str) {
         if (a !== e) throw new Error(`${what}: expected ${e}, got ${a}`);
       }
     "#;
+    let platform = if cfg!(target_env = "ohos") { "harmonyos" } else { "linux" };
+    let source = source.replace("PLATFORM", platform);
     rt.run_script(&format!("{prelude}\n{source}"), "web.js")
         .unwrap();
     rt.run_event_loop().unwrap();
@@ -97,7 +97,7 @@ fn misc_globals() {
 #[test]
 fn process() {
     run(r#"
-      eq([process.platform, typeof process.pid, Array.isArray(process.argv)], ['linux', 'number', true], 'process');
+      eq([process.platform, typeof process.pid, Array.isArray(process.argv)], ['PLATFORM', 'number', true], 'process');
       process.env.NS_TEST_VAR = 'value';
       eq([process.env.NS_TEST_VAR, 'NS_TEST_VAR' in process.env, typeof getenv('NS_TEST_VAR')], ['value', true, 'object'], 'env visible to C');
       delete process.env.NS_TEST_VAR;

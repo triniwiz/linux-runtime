@@ -1,13 +1,11 @@
-//! NativeScript runtime for Linux: V8 (rusty_v8) with C APIs exposed lazily
+//! NativeScript runtime for Linux and HarmonyOS: V8 (rusty_v8) with C APIs exposed lazily
 //! from the metadata generator's output.
 
 mod app_bundle;
 mod event_loop;
 mod fast;
 mod ffi;
-mod frames;
 mod globals;
-mod gobject;
 mod handles;
 mod inspector;
 mod interop;
@@ -16,6 +14,7 @@ mod modules;
 mod napi;
 mod natives;
 mod net;
+pub mod platform;
 mod state;
 mod structs;
 mod subtle;
@@ -23,6 +22,7 @@ mod tagged;
 mod tasks;
 mod text;
 mod thunks;
+mod weak;
 mod workers;
 
 pub use nativescript_metadata::{MetaFile, MetaSet};
@@ -35,14 +35,14 @@ use std::sync::Once;
 
 static V8_INIT: Once = Once::new();
 
-/// Hands V8 ICU's data before `V8::initialize`, from @nativescript/linux-icu (or the
+/// Hands V8 ICU's data before `V8::initialize`, from the platform's ICU package (or the
 /// `embed-icu` build); see `nativescript_core::icu`.
 fn init_icu() {
     use nativescript_core::icu;
     icu::init(78, icu::EMBEDDED, v8::icu::set_common_data_78, v8::icu::set_default_locale);
 }
 
-/// V8 flags (e.g. `linux.v8Flags`); only before the first runtime starts V8.
+/// V8 flags (`v8Flags` in the app's package.json); only before the first runtime starts V8.
 pub fn set_v8_flags(flags: &str) -> Result<(), String> {
     if V8_INIT.is_completed() {
         return Err("V8 flags must be set before the first runtime starts".into());
@@ -85,6 +85,9 @@ impl Runtime {
         V8_INIT.call_once(|| {
             let platform = v8::new_custom_platform(0, false, false, tasks::Platform).make_shared();
             init_icu();
+            if nativescript_core::platform::jitless() {
+                v8::V8::set_flags_from_string("--jitless");
+            }
             v8::V8::initialize_platform(platform);
             v8::V8::initialize();
         });
@@ -100,7 +103,7 @@ impl Runtime {
         let state = Rc::new(State::new(metadata));
         *state.parent.borrow_mut() = parent;
         state.isolate.set(&mut **isolate as *mut v8::Isolate);
-        let tasks = tasks::register(&isolate, state.main_context.context);
+        let tasks = tasks::register(&isolate, &state.main_loop);
         isolate.set_slot(state.clone());
 
         let context = {
@@ -136,9 +139,7 @@ impl Runtime {
         };
         state.set_context(context.clone());
         event_loop::set_current(Some(state.clone()));
-        if state.parent.borrow().is_none() {
-            event_loop::install_livesync_signal();
-        }
+        platform::started(&state);
 
         Ok(Runtime {
             context,
@@ -272,6 +273,16 @@ impl Runtime {
         }
     }
 
+    /// The loop to iterate, for hosts with one of their own.
+    pub fn main_loop(&self) -> nativescript_core::main_loop::MainLoop {
+        self.state.main_loop.clone()
+    }
+
+    /// Tells the app its files changed.
+    pub fn livesync(&self) {
+        event_loop::livesync(&self.state);
+    }
+
     /// Runs a file as an ES module or CommonJS module (by extension,
     /// package.json "type" or syntax).
     pub fn run_file(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
@@ -311,10 +322,10 @@ impl Drop for Runtime {
                 self.napi_envs = napi::teardown(&self.state);
             });
         }
-        gobject::shutdown(&self.state);
+        platform::shutdown(&self.state);
         event_loop::set_current(None);
         self.state.timers.borrow_mut().clear();
-        frames::cancel(&self.state);
+        platform::frames::cancel(&self.state);
         self.state.rejections.borrow_mut().clear();
     }
 }

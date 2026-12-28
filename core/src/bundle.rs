@@ -33,7 +33,7 @@ pub fn find_metadata(explicit: Option<OsString>, overrides: bool) -> Option<Vec<
 }
 
 /// `files` (the SDK first) followed by the bundle's `metadata/*.bin` (sorted,
-/// so loading is stable). Also registers the bundle's `lib/` for metadata sonames.
+/// so loading is stable). Also registers the bundle's libraries for metadata sonames.
 /// A name in several files resolves to the first.
 pub fn load_metadata(files: &[PathBuf]) -> Result<MetaSet, String> {
     let open = |p: &Path| MetaFile::open(p).map_err(|e| format!("{}: {e}", p.display()));
@@ -42,17 +42,16 @@ pub fn load_metadata(files: &[PathBuf]) -> Result<MetaSet, String> {
     for path in rest {
         set.push(open(path)?);
     }
-    let Some(dir) = exe_dir() else { return Ok(set) };
-    crate::set_library_dirs(vec![dir.join("lib")]);
-    let mut extra: Vec<PathBuf> = std::fs::read_dir(dir.join("metadata"))
-        .map(|entries| {
-            entries
-                .filter_map(|e| Some(e.ok()?.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "bin"))
-                .collect()
-        })
-        .unwrap_or_default();
+    crate::set_library_dirs(crate::platform::library_dirs());
+    let mut extra: Vec<PathBuf> = crate::platform::metadata_dirs(first)
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
+        .collect();
     extra.sort();
+    extra.dedup();
     for path in extra {
         set.push(open(&path)?);
     }

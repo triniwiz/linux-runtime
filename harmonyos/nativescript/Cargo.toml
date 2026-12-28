@@ -1,0 +1,32 @@
+[package]
+name = "nativescript"
+description = "libnativescript.so: the NativeScript runtime as a native module of a HarmonyOS app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nativescript-core.workspace = true
+nativescript-metadata.workspace = true
+nativescript-runtime = { workspace = true, optional = true }
+nativescript-napi = { path = "../../napi", features = ["compat"], optional = true }
+nativescript-napi-buffer = { path = "../../engines/buffer", optional = true }
+nativescript-v8 = { path = "../../engines/v8", optional = true }
+nativescript-quickjs = { path = "../../engines/quickjs", optional = true }
+nativescript-hermes = { path = "../../engines/hermes", optional = true }
+nativescript-jsvm = { path = "../../engines/jsvm", optional = true }
+libc.workspace = true
+serde_json = "1"
+
+[features]
+default = ["v8"]
+# one engine: V8 directly, or one of the others over Node-API
+v8 = ["dep:nativescript-runtime"]
+v8-napi = ["dep:nativescript-napi", "dep:nativescript-napi-buffer", "dep:nativescript-v8"]
+quickjs = ["dep:nativescript-napi", "dep:nativescript-quickjs"]
+hermes = ["dep:nativescript-napi", "dep:nativescript-napi-buffer", "dep:nativescript-hermes"]
+jsvm = ["dep:nativescript-napi", "dep:nativescript-napi-buffer", "dep:nativescript-jsvm"]
+embed-icu = ["nativescript-runtime?/embed-icu", "nativescript-v8?/embed-icu"]

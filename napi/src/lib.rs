@@ -1,11 +1,10 @@
-//! NativeScript Linux runtime written against Node-API, for any engine that
+//! NativeScript runtime written against Node-API, for any engine that
 //! provides napi_* plus the jsr host functions (js_create_runtime, ...), or as
 //! an addon inside an existing Node-API host (`engine` off).
 
 #[cfg(not(feature = "engine"))]
-pub mod addon;
-#[cfg(not(feature = "engine"))]
-pub mod embed;
+pub use platform::{addon, embed};
+
 mod app_bundle;
 #[cfg(feature = "engine")]
 pub mod cli;
@@ -16,7 +15,6 @@ pub mod esm;
 pub mod event_loop;
 pub mod ffi;
 pub mod globals;
-pub mod gobject;
 pub mod interop;
 pub mod js;
 pub mod marshal;
@@ -25,6 +23,7 @@ pub mod natives;
 pub mod state;
 pub mod structs;
 pub mod subtle;
+pub mod platform;
 pub mod sys;
 #[cfg(feature = "engine")]
 mod text;
@@ -59,19 +58,14 @@ use state::State;
 use std::path::Path;
 use std::sync::Arc;
 
-const PRELUDES: [(&str, &str); 5] = [
+const PRELUDES: [(&str, &str); 3] = [
     ("nativescript:tslib", include_str!("../../core/js/tslib.js")),
-    (
-        "nativescript:prelude",
-        include_str!("../../core/js/prelude.js"),
-    ),
+    ("nativescript:prelude", include_str!("../../core/js/prelude.js")),
     ("nativescript:web", include_str!("../../core/js/web.js")),
-    (
-        "nativescript:gobject",
-        include_str!("../../core/js/gobject.js"),
-    ),
-    ("nativescript:builtins", include_str!("../../core/js/builtins.js")),
 ];
+
+/// Runs after the platform's.
+const BUILTINS: (&str, &str) = ("nativescript:builtins", include_str!("../../core/js/builtins.js"));
 
 /// Engine features some shims lack.
 const POLYFILLS: &str = r#"
@@ -111,7 +105,7 @@ impl Runtime {
         };
         rt.install(engine)
             .map_err(|_| rt.take_error("failed to initialize the runtime"))?;
-        event_loop::install_livesync_signal();
+        platform::started();
         Ok(rt)
     }
 
@@ -132,7 +126,7 @@ impl Runtime {
         text::install(js);
         let argv: Vec<String> = std::env::args().collect();
         let natives = natives::create(js, &argv, engine);
-        for (name, code) in PRELUDES {
+        for &(name, code) in PRELUDES.iter().chain(platform::SCRIPTS).chain([&BUILTINS]) {
             let init = run_script(js, code, name)?;
             js.call(init, js.undefined(), &[natives])?;
         }
@@ -159,6 +153,11 @@ impl Runtime {
 
     pub fn metadata(&self) -> &MetaSet {
         &self.state.meta
+    }
+
+    /// The thread's main loop, for a host that drives it.
+    pub fn main_loop(&self) -> nativescript_core::main_loop::MainLoop {
+        self.state.main_loop.clone()
     }
 
     /// Node style `process.argv`.
@@ -231,6 +230,11 @@ impl Runtime {
         Ok(())
     }
 
+    /// Tells the app its files changed.
+    pub fn livesync(&self) {
+        event_loop::livesync(&self.state);
+    }
+
     pub fn uncaught(&self) -> u32 {
         self.state.uncaught.get()
     }
@@ -246,7 +250,7 @@ impl Drop for Runtime {
         // refs must go before the env
         self.state.timers.borrow_mut().clear();
         unsafe {
-            crate::gobject::shutdown(&self.state);
+            platform::shutdown(&self.state);
             napi_close_handle_scope(self.env, self.scope);
             self.state.closing.set(true);
             js_free_napi_env(self.env);

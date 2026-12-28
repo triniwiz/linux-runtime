@@ -2,6 +2,7 @@
 
 use crate::state::{state, State};
 use crate::{throw_error, throw_type_error};
+use nativescript_core::platform::LAZY_MODULE_PREFIX;
 use nativescript_core::resolve::*;
 use std::collections::HashMap;
 
@@ -65,14 +66,23 @@ pub fn load<'s>(
             return Ok(v8::Local::new(scope, m));
         }
     }
-    let module = if is_builtin(path) {
+    let mut kits = Vec::new();
+    let module = if is_kit(&path.to_string_lossy()) {
+        let exports = builtin(scope, st, path)?;
+        let undefined = v8::undefined(scope).into();
+        let names = own_keys(scope, exports);
+        synthetic(scope, st, path, names.into_iter().map(|n| (n, undefined)).collect())
+    } else if is_builtin(path) {
         let exports = builtin(scope, st, path)?;
         let mut pairs = vec![("default".to_owned(), exports.into())];
         if let Some(keys) = exports.get_own_property_names(scope, Default::default()) {
             for i in 0..keys.length() {
                 let k = keys.get_index(scope, i).unwrap();
-                let v = exports.get(scope, k).unwrap();
-                pairs.push((k.to_rust_string_lossy(scope), v));
+                let v = exports.get(scope, k).ok_or(None)?;
+                match k.to_rust_string_lossy(scope) {
+                    name if name == "default" => pairs[0].1 = v,
+                    name => pairs.push((name, v)),
+                }
             }
         }
         synthetic(scope, st, path, pairs)
@@ -80,6 +90,9 @@ pub fn load<'s>(
         match format_of(path) {
             Format::Esm => {
                 let source = source(scope, path)?;
+                if st.modules.borrow().builtin_loaders.contains_key(SYSTEM_LOADER) {
+                    kits = kit_imports(&source.to_rust_string_lossy(scope));
+                }
                 let origin = origin(scope, path, true);
                 let mut source = v8::script_compiler::Source::new(source, Some(&origin));
                 v8::script_compiler::compile_module(scope, &mut source).ok_or(None)?
@@ -125,12 +138,71 @@ pub fn load<'s>(
         let spec = request.get_specifier().to_rust_string_lossy(scope);
         let resolved = resolve(&spec, &base, Kind::Import)?;
         load(scope, st, &resolved)?;
+        for (_, names) in kits.iter().filter(|(kit, _)| *kit == spec) {
+            bind_kit(scope, st, &resolved, names.as_deref())?;
+        }
         st.modules
             .borrow_mut()
             .resolutions
             .insert((hash, spec), resolved);
     }
     Ok(module)
+}
+
+/// Name of the loader for the platform's modules.
+const SYSTEM_LOADER: &str = "@";
+
+/// Modules whose exports load only when imported (HarmonyOS's kits).
+fn is_kit(name: &str) -> bool {
+    LAZY_MODULE_PREFIX.is_some_and(|prefix| name.starts_with(prefix))
+}
+
+fn own_keys<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Vec<String> {
+    let Some(keys) = object.get_own_property_names(scope, Default::default()) else { return Vec::new() };
+    (0..keys.length()).filter_map(|i| Some(keys.get_index(scope, i)?.to_rust_string_lossy(scope))).collect()
+}
+
+/// The `@kit.*` modules `source` imports with the names it takes, None for all of them.
+fn kit_imports(source: &str) -> Vec<(String, Option<Vec<String>>)> {
+    let mut found = Vec::new();
+    for (at, _) in source.match_indices("@kit.") {
+        let Some(quote) = source[..at].chars().next_back().filter(|c| matches!(c, '"' | '\'')) else { continue };
+        let Some(end) = source[at..].find(quote) else { continue };
+        let Some(clause) = source[..at - 1].trim_end().strip_suffix("from") else { continue };
+        let clause = clause.trim_end();
+        let names = clause.strip_suffix('}').and_then(|c| c.rsplit_once('{')).map(|(_, names)| {
+            names.split(',').filter_map(|n| n.split_whitespace().next()).map(str::to_owned).collect()
+        });
+        found.push((source[at..at + end].to_owned(), names));
+    }
+    found
+}
+
+/// Gives a kit's module the values of `names`: each loads a system module, so only those used.
+fn bind_kit(scope: &mut v8::PinScope, st: &State, path: &Path, names: Option<&[String]>) -> Load<()> {
+    let exports = builtin(scope, st, path)?;
+    let module = st.modules.borrow().esm.get(path).cloned().ok_or(None)?;
+    let module = v8::Local::new(scope, module);
+    let hash = module.get_identity_hash().get();
+    let all = own_keys(scope, exports);
+    for name in all.iter().filter(|n| names.is_none_or(|names| names.contains(n))) {
+        let key = str(scope, name);
+        let value = exports.get(scope, key.into()).ok_or(None)?;
+        let mut map = st.modules.borrow_mut();
+        match map.synthetic_exports.get_mut(&hash) {
+            // not evaluated yet
+            Some(pending) => {
+                if let Some(entry) = pending.iter_mut().find(|(n, _)| n == name) {
+                    entry.1 = v8::Global::new(scope, value);
+                }
+            }
+            None => {
+                drop(map);
+                module.set_synthetic_module_export(scope, key, value).ok_or(None)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn synthetic<'s>(
@@ -260,7 +332,13 @@ pub fn dynamic_import<'s>(
     v8::tc_scope!(let tc, scope);
     let outcome = resolve(&spec, &base, Kind::Import)
         .map_err(Some)
-        .and_then(|path| evaluate(tc, &st, &path));
+        .and_then(|path| {
+            if is_kit(&path.to_string_lossy()) {
+                load(tc, &st, &path)?;
+                bind_kit(tc, &st, &path, None)?;
+            }
+            evaluate(tc, &st, &path)
+        });
     match outcome {
         Ok((module, result)) => {
             let namespace = module.get_module_namespace();
@@ -444,6 +522,17 @@ fn builtin<'s>(
             st.modules.borrow_mut().builtin_loaders.insert(name.into_owned(), loader);
             return Err(None);
         };
+        let global = v8::Global::new(scope, exports);
+        st.modules.borrow_mut().builtin.insert(name.into_owned(), global);
+        return Ok(exports);
+    }
+    if is_system_module(&name) {
+        let loader = st.modules.borrow().builtin_loaders.get(SYSTEM_LOADER).cloned().ok_or_else(missing)?;
+        let loader = v8::Local::new(scope, loader);
+        let recv = v8::undefined(scope).into();
+        let specifier = str(scope, &name);
+        let exports = loader.call(scope, recv, &[specifier.into()]).ok_or(None)?;
+        let exports = v8::Local::<v8::Object>::try_from(exports).map_err(|_| missing())?;
         let global = v8::Global::new(scope, exports);
         st.modules.borrow_mut().builtin.insert(name.into_owned(), global);
         return Ok(exports);
@@ -661,8 +750,6 @@ pub struct Pump {
 
 /// Runs the loop until `promise` settles; false when the deadline passed first.
 fn pump_until_settled(scope: &mut v8::PinScope<'_, '_>, st: &State, promise: v8::Local<v8::Promise>, pump: Pump) -> bool {
-    use nativescript_core::glib::{g_main_context_iteration, gpointer};
-    let context = st.main_context.context as gpointer;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(pump.deadline_seconds);
     loop {
         scope.perform_microtask_checkpoint();
@@ -672,7 +759,7 @@ fn pump_until_settled(scope: &mut v8::PinScope<'_, '_>, st: &State, promise: v8:
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        if unsafe { g_main_context_iteration(context, 0) } == 0 {
+        if !st.main_loop.iterate(false) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -1061,4 +1148,28 @@ pub fn install_hmr<'s>(scope: &mut v8::PinScope<'s, '_>, natives: v8::Local<'s, 
     set!("nativeModule", native_module);
     set!("nativeNamespace", native_namespace);
     set!("devSetBootComplete", dev_set_boot_complete);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kit_imports;
+
+    #[test]
+    fn kit_imports_names_what_is_used() {
+        let found = kit_imports(
+            r#"import { window, display as d } from '@kit.ArkUI';
+               import{hilog}from"@kit.PerformanceAnalysisKit";
+               import * as all from '@kit.ArkTS';
+               const x = require('@kit.AudioKit');"#,
+        );
+        let names = |n: &[&str]| Some(n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            found,
+            [
+                ("@kit.ArkUI".to_owned(), names(&["window", "display"])),
+                ("@kit.PerformanceAnalysisKit".to_owned(), names(&["hilog"])),
+                ("@kit.ArkTS".to_owned(), None),
+            ]
+        );
+    }
 }

@@ -21,7 +21,6 @@ use nativescript_core::resolve::{
 };
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use nativescript_core::glib::{g_main_context_iteration, g_main_context_wakeup, gpointer};
 use std::sync::mpsc::{channel, TryRecvError};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -226,20 +225,20 @@ fn fetch(url: &str) -> Result<String, String> {
     let Some(st) = st else {
         return get(url);
     };
-    let context = st.main_context.context;
+    let main_loop = st.main_loop.clone();
     let (tx, rx) = channel();
     let owned = url.to_owned();
     std::thread::spawn(move || {
         let _ = tx.send(get(&owned));
-        unsafe { g_main_context_wakeup(context as gpointer) };
+        main_loop.wake();
     });
     PUMPING.set(true);
     let result = loop {
         match rx.try_recv() {
             Ok(r) => break r,
-            Err(TryRecvError::Empty) => unsafe {
-                g_main_context_iteration(context as gpointer, 1);
-            },
+            Err(TryRecvError::Empty) => {
+                st.main_loop.iterate(true);
+            }
             Err(TryRecvError::Disconnected) => break Err(format!("{url}: fetch failed")),
         }
     };
@@ -471,10 +470,9 @@ pub fn require(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> 
         unsafe { js_execute_pending_jobs(js.0) };
     }
     if let (Some(pump), "pending") = (pump, state_of(record).as_str()) {
-        use nativescript_core::glib::{g_main_context_iteration, gpointer};
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(pump.deadline_seconds);
         while state_of(record) == "pending" && std::time::Instant::now() < deadline {
-            if unsafe { g_main_context_iteration(st.main_context.context as gpointer, 0) } == 0 {
+            if !st.main_loop.iterate(false) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             unsafe { js_execute_pending_jobs(js.0) };
@@ -576,7 +574,7 @@ pub fn rewrite_dynamic_imports(source: &str) -> Option<String> {
 const RUNNER_JS: &str = r#"(function (natives) {
   'use strict';
   var load = natives.load, resolve = natives.resolve, fileUrl = natives.fileUrl, report = natives.report;
-  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key.slice(0, 5) === 'node:'; }
+  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key.slice(0, 5) === 'node:' || key[0] === '@'; }
   // key -> { key, exports, promise, state, error, stack }; `stack` is the static
   // import chain a module was first reached through, which is how a cycle shows
   var registry = new Map();
@@ -648,7 +646,7 @@ const RUNNER_JS: &str = r#"(function (natives) {
     if (isBuiltin(key)) {
       var builtin = natives.builtin(key);
       if (builtin === undefined) throw new Error('No such built-in module: ' + key);
-      loaded = { kind: 'cjs', value: builtin };
+      loaded = { kind: 'cjs', value: builtin, builtin: true };
     } else if (preloaded.has(key)) {
       loaded = preloaded.get(key);
       preloaded.delete(key);
@@ -660,7 +658,8 @@ const RUNNER_JS: &str = r#"(function (natives) {
     var exports = record.exports;
     if (loaded.kind !== 'esm') {
       var value = loaded.value;
-      defineExport(exports, 'default', function () { return value; });
+      var hasDefault = loaded.builtin && Object.keys(value).includes('default');
+      defineExport(exports, 'default', function () { return hasDefault ? value.default : value; });
       if (loaded.kind === 'cjs' && value !== null && (typeof value === 'object' || typeof value === 'function')) {
         Object.keys(value).forEach(function (name) {
           if (name !== 'default') defineExport(exports, name, function () { return value[name]; });

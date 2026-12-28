@@ -1,4 +1,7 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
+        return;
+    }
     pkg_config::Config::new()
         .atleast_version("2.56")
         .probe("glib-2.0")

@@ -1,6 +1,6 @@
 [package]
 name = "nativescript-hermes"
-description = "NativeScript Linux runtime on Hermes (microsoft/hermes-windows' Node-API, built for Linux)"
+description = "NativeScript runtime on Hermes (microsoft/hermes-windows' Node-API)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

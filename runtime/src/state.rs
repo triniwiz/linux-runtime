@@ -29,7 +29,7 @@ pub struct State {
     pub struct_views: RefCell<HashMap<u32, Rc<crate::handles::Factory>>>,
     /// accessor data of struct view fields
     pub fields: RefCell<Vec<Box<crate::structs::FieldAccess>>>,
-    pub main_context: crate::event_loop::MainContext,
+    pub main_loop: nativescript_core::main_loop::MainLoop,
     pub modules: RefCell<crate::modules::ModuleMap>,
     pub next_request: Cell<u32>,
     pub requests: RefCell<HashMap<u32, v8::Global<v8::PromiseResolver>>>,
@@ -48,7 +48,7 @@ pub struct State {
     /// set in worker runtimes
     pub parent: RefCell<Option<crate::workers::Parent>>,
     pub timers: RefCell<HashMap<u32, crate::event_loop::Timer>>,
-    pub frames: crate::frames::Frames,
+    pub frames: crate::platform::frames::Frames,
     pub next_timer: Cell<u32>,
     pub loop_refs: Cell<i32>,
     pub microtasks_scheduled: Cell<bool>,
@@ -58,13 +58,14 @@ pub struct State {
     /// Set while a resolved global is being defined on the global object:
     /// defining a property consults the interceptor again, which must not recurse.
     pub memoizing: Cell<bool>,
-    pub gobjects: crate::gobject::GObjects,
+    pub platform: crate::platform::Data,
     /// V8 value layout, when the probe at startup matched
     tagged: std::cell::OnceCell<crate::tagged::Layout>,
 }
 
 impl State {
     pub fn new(meta: std::sync::Arc<MetaSet>) -> Self {
+        let platform = crate::platform::Data::new();
         State {
             native: Native::new(meta),
             isolate: Cell::new(std::ptr::null_mut()),
@@ -80,7 +81,7 @@ impl State {
             owned_pointers: Default::default(),
             struct_views: Default::default(),
             fields: Default::default(),
-            main_context: crate::event_loop::MainContext::for_current_thread(),
+            main_loop: platform.main_loop(),
             modules: Default::default(),
             next_request: Cell::new(0),
             requests: Default::default(),
@@ -103,7 +104,7 @@ impl State {
             rejections: Default::default(),
             uncaught: Cell::new(0),
             memoizing: Cell::new(false),
-            gobjects: Default::default(),
+            platform,
             tagged: Default::default(),
         }
     }

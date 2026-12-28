@@ -1,8 +1,8 @@
 const { eq } = require('./harness');
 
 // C memory seen from JS without copies, and JS memory seen from C
-const mem = g_malloc0(8);
-const bytes = new Uint8Array(interop.bufferFromData(mem, 8, g_free)); // owned: g_free on GC
+const mem = calloc(1, 8);
+const bytes = new Uint8Array(interop.bufferFromData(mem, 8, free)); // owned: free on GC
 memset(mem, 7, 4);
 eq(Array.from(bytes), [7, 7, 7, 7, 0, 0, 0, 0], 'C writes visible in JS');
 bytes[5] = 42;

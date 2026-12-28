@@ -3,7 +3,6 @@
 use crate::event_loop::{begin_pending, post};
 use crate::state::{state, State};
 use crate::throw_error;
-use nativescript_core::glib::{g_main_context_iteration, g_main_context_wakeup, gpointer};
 use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -12,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::OnceLock;
+use nativescript_core::main_loop::MainLoop;
 use std::time::{Duration, Instant};
 
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
@@ -166,11 +166,11 @@ fn http_request<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv
         .borrow_mut()
         .insert(id, v8::Global::new(scope, resolver));
     begin_pending(&st);
-    let context = st.main_context.context;
+    let main_loop = st.main_loop.clone();
     std::thread::spawn(move || {
         let result = http(&method, &url, &headers, body.as_deref(), follow);
         post(
-            context,
+            &main_loop,
             true,
             Box::new(move |scope, st| {
                 let Some(resolver) = st.requests.borrow_mut().remove(&id) else {
@@ -235,10 +235,10 @@ enum WsEvent {
     Close(u16, String, bool),
 }
 
-fn dispatch_ws(context: usize, id: u32, event: WsEvent) {
+fn dispatch_ws(main_loop: &MainLoop, id: u32, event: WsEvent) {
     let closing = matches!(event, WsEvent::Close(..));
     post(
-        context,
+        main_loop,
         closing,
         Box::new(move |scope, st| {
             let Some(dispatch) = st.ws_dispatch.borrow().clone() else {
@@ -324,7 +324,7 @@ fn flush_for(socket: &mut WsSocket, fd: RawFd, limit: Duration) {
 }
 
 fn ws_thread(
-    context: usize,
+    main_loop: MainLoop,
     id: u32,
     url: String,
     protocols: Vec<String>,
@@ -333,29 +333,29 @@ fn ws_thread(
 ) {
     /// JS is owed exactly one close event, even if this thread panics.
     struct Owed {
-        context: usize,
+        main_loop: MainLoop,
         id: u32,
     }
     impl Drop for Owed {
         fn drop(&mut self) {
             dispatch_ws(
-                self.context,
+                &self.main_loop,
                 self.id,
                 WsEvent::Error("WebSocket thread failed".into()),
             );
             let (code, reason, clean) = abnormal();
-            dispatch_ws(self.context, self.id, WsEvent::Close(code, reason, clean));
+            dispatch_ws(&self.main_loop, self.id, WsEvent::Close(code, reason, clean));
         }
     }
-    let owed = Owed { context, id };
-    let (code, reason, clean) = ws_run(context, id, &url, &protocols, &commands, &wake);
+    let owed = Owed { main_loop: main_loop.clone(), id };
+    let (code, reason, clean) = ws_run(&main_loop, id, &url, &protocols, &commands, &wake);
     std::mem::forget(owed);
-    dispatch_ws(context, id, WsEvent::Close(code, reason, clean));
+    dispatch_ws(&main_loop, id, WsEvent::Close(code, reason, clean));
 }
 
 /// Runs a connection until it closes; dispatches everything but the close event.
 fn ws_run(
-    context: usize,
+    main_loop: &MainLoop,
     id: u32,
     url: &str,
     protocols: &[String],
@@ -366,7 +366,7 @@ fn ws_run(
     use tungstenite::stream::MaybeTlsStream;
     use tungstenite::{Error, Message};
 
-    let error = |e: String| dispatch_ws(context, id, WsEvent::Error(e));
+    let error = |e: String| dispatch_ws(main_loop, id, WsEvent::Error(e));
     let connect = || -> Result<_, String> {
         let mut request = url.into_client_request().map_err(|e| e.to_string())?;
         if !protocols.is_empty() {
@@ -411,7 +411,7 @@ fn ws_run(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    dispatch_ws(context, id, WsEvent::Open(protocol));
+    dispatch_ws(main_loop, id, WsEvent::Open(protocol));
 
     let mut detached = false;
     let mut closing: Option<Instant> = None;
@@ -459,8 +459,8 @@ fn ws_run(
         // rustls' buffers, where poll() can't see them)
         loop {
             match socket.read() {
-                Ok(Message::Text(t)) => dispatch_ws(context, id, WsEvent::Text(t.to_string())),
-                Ok(Message::Binary(b)) => dispatch_ws(context, id, WsEvent::Binary(b.to_vec())),
+                Ok(Message::Text(t)) => dispatch_ws(main_loop, id, WsEvent::Text(t.to_string())),
+                Ok(Message::Binary(b)) => dispatch_ws(main_loop, id, WsEvent::Binary(b.to_vec())),
                 Ok(Message::Close(frame)) => {
                     let (code, reason) = frame
                         .map(|f| (u16::from(f.code), f.reason.to_string()))
@@ -549,8 +549,8 @@ fn ws_connect<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'
         .borrow_mut()
         .insert(id, WsHandle { commands: tx, wake });
     begin_pending(&st);
-    let context = st.main_context.context;
-    std::thread::spawn(move || ws_thread(context, id, url, protocols, rx, wake_rx));
+    let main_loop = st.main_loop.clone();
+    std::thread::spawn(move || ws_thread(main_loop, id, url, protocols, rx, wake_rx));
     rv.set(v8::Integer::new_from_unsigned(scope, id).into());
 }
 
@@ -617,20 +617,20 @@ fn get_module(url: &str) -> Result<HttpResponse, String> {
     else {
         return http("GET", url, &[], None, true);
     };
-    let context = st.main_context.context;
+    let main_loop = st.main_loop.clone();
     let (tx, rx) = channel();
-    let owned = url.to_owned();
+    let (owned, wake) = (url.to_owned(), main_loop.clone());
     std::thread::spawn(move || {
         let _ = tx.send(http("GET", &owned, &[], None, true));
-        unsafe { g_main_context_wakeup(context as gpointer) };
+        wake.wake();
     });
     PUMPING.set(true);
     let result = loop {
         match rx.try_recv() {
             Ok(r) => break r,
-            Err(TryRecvError::Empty) => unsafe {
-                g_main_context_iteration(context as gpointer, 1);
-            },
+            Err(TryRecvError::Empty) => {
+                main_loop.iterate(true);
+            }
             Err(TryRecvError::Disconnected) => break Err(format!("{url}: fetch failed")),
         }
     };

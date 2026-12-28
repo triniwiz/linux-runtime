@@ -1,0 +1,6 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "main": "",
+  "dependencies": { "libnativescript.so": "file:./src/main/cpp/types/libnativescript" }
+}

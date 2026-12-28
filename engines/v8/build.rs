@@ -43,11 +43,17 @@ fn locked_v8_version() -> (PathBuf, String) {
 
 fn main() {
     let vendor = PathBuf::from("vendor");
-    // napi_* must stay in the binary for addons: link the shim whole
-    cc::Build::new()
-        .cpp(true)
+    let ohos = std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "ohos";
+    let mut build = cc::Build::new();
+    if ohos {
+        build.cpp_link_stdlib(None).include(vendor.join("compat-ohos"));
+    } else {
         // libstdc++ (clang here would pick a GCC without its C++ headers)
-        .compiler("g++")
+        build.compiler("g++");
+    }
+    // napi_* must stay in the binary for addons: link the shim whole
+    build
+        .cpp(true)
         .include(v8_include())
         .include(vendor.join("shim"))
         .include(vendor.join("napi"))
@@ -63,7 +69,15 @@ fn main() {
         .link_lib_modifier("+whole-archive")
         .compile("v8_napi");
     println!("cargo:rustc-link-arg-bins=-rdynamic");
-    println!("cargo:rustc-link-lib=stdc++");
+    if ohos {
+        println!("cargo:rustc-link-arg=-lc++_static");
+        println!("cargo:rustc-link-arg=-lc++abi");
+        // V8's own libc++ defines the exception classes too
+        println!("cargo:rustc-link-arg=-Wl,--allow-multiple-definition");
+    } else {
+        println!("cargo:rustc-link-lib=stdc++");
+    }
+    println!("cargo:include={}", v8_include().display());
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-changed=csrc");
 }

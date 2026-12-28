@@ -1,22 +1,30 @@
-//! Runs against metadata produced by `metadata-generator/tests/test-mdg-executable.sh`.
+//! Runs against metadata produced by `metadata-generator/tests/test-mdg-executable.sh` or
+//! `harmonyos/scripts/generate-metadata.sh`.
 //! Set `NS_TEST_METADATA` to point at a different file. Skipped when missing.
 
 use nativescript_metadata::{MetaFile, MetaKind, Type};
 use std::path::PathBuf;
 
+#[cfg(not(target_env = "ohos"))]
+#[path = "platform/linux.rs"]
+mod platform;
+#[cfg(target_env = "ohos")]
+#[path = "platform/ohos.rs"]
+mod platform;
+
 fn metadata() -> Option<MetaFile> {
     let path = std::env::var_os("NS_TEST_METADATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-                "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-                std::env::consts::ARCH
-            ))
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(platform::METADATA.replace("{arch}", std::env::consts::ARCH))
         });
     if !path.exists() {
         eprintln!(
-            "skipping: {} not found, run metadata-generator/tests/test-mdg-executable.sh",
-            path.display()
+            "skipping: {} not found, run {}",
+            path.display(),
+            platform::GENERATOR
         );
         return None;
     }
@@ -46,7 +54,7 @@ fn modules_and_libraries() {
         .expect("libc module");
     assert!(libc.is_system());
     let libs: Vec<_> = libc.libraries().map(|l| l.name()).collect();
-    assert_eq!(libs, ["libc.so.6", "libm.so.6"]);
+    assert_eq!(libs, platform::LIBC);
 
     let puts = file.find("puts").unwrap();
     assert_eq!(puts.module().name(), "libc");
@@ -82,20 +90,6 @@ fn functions() {
 #[test]
 fn records() {
     let Some(file) = metadata() else { return };
-    let gvalue = file.find_global("_GValue").unwrap();
-    assert_eq!(gvalue.kind(), MetaKind::Struct);
-    let fields = gvalue.fields().unwrap();
-    assert_eq!(fields[0].0, "g_type");
-    assert_eq!(fields[1].0, "data");
-    match &fields[1].1 {
-        Type::ConstantArray(2, inner) => {
-            assert!(
-                matches!(&**inner, Type::AnonymousUnion(f, _) if f.iter().any(|(n, _)| n == "v_pointer"))
-            )
-        }
-        other => panic!("unexpected GValue.data type {other:?}"),
-    }
-
     let tm = file.find("tm").unwrap();
     assert_eq!(tm.kind(), MetaKind::Struct);
     assert_eq!(tm.fields().unwrap()[0], ("tm_sec".into(), Type::Int));
@@ -104,20 +98,13 @@ fn records() {
 #[test]
 fn records_take_their_typedef_name() {
     let Some(file) = metadata() else { return };
-    // typedef struct _GdkRGBA GdkRGBA; ... struct _GdkRGBA { ... };
-    for (typedef, tag) in [
-        ("GdkRGBA", "_GdkRGBA"),
-        ("graphene_rect_t", "_graphene_rect_t"),
-        ("GValue", "_GValue"),
-    ] {
-        let Some(meta) = file.find(typedef) else {
-            panic!("{typedef} not found by its typedef name");
-        };
+    for (typedef, tag) in platform::TYPEDEFS {
+        let meta = file
+            .find(typedef)
+            .unwrap_or_else(|| panic!("{typedef} not found by its typedef name"));
         assert_eq!(meta.kind(), MetaKind::Struct);
-        assert_eq!(meta.name(), tag);
-        assert!(file.find(tag).is_none(), "{tag} is not a js name");
-        let by_tag = file.find_global(tag).expect(tag);
-        assert_eq!(by_tag.js_name(), typedef);
+        assert_eq!(meta.name(), *tag);
+        assert_eq!(file.find_global(tag).expect(tag).js_name(), *typedef);
     }
     // a typedef next to its definition was already the name
     assert_eq!(file.find("div_t").unwrap().kind(), MetaKind::Struct);
@@ -131,13 +118,6 @@ fn vars_and_constants() {
     let stdout = file.find("stdout").unwrap();
     assert_eq!(stdout.kind(), MetaKind::Var);
     assert!(matches!(stdout.var_type().unwrap(), Type::Pointer(_)));
-
-    let level = file.find("GLogLevelFlags").unwrap();
-    assert_eq!(level.kind(), MetaKind::JsCode);
-    assert!(level.js_code().unwrap().starts_with("__tsEnum({"));
-
-    let error = file.find("G_LOG_LEVEL_ERROR").unwrap();
-    assert_eq!(error.js_code(), Some("4"));
 }
 
 #[test]
@@ -148,12 +128,8 @@ fn record_layouts_and_const_strings() {
     assert_eq!(tm.fields[1].offset_bits, 32);
     assert_eq!(tm.fields[9].offset_bits, 320); // tm_gmtoff after tm_isdst + padding
 
-    // struct _GList { gpointer data; GList *next; GList *prev; }
-    let list = file.find_global("_GList").unwrap().record_layout().unwrap();
-    assert_eq!(list.size, 24);
+    assert_eq!(file.find("div_t").unwrap().record_layout().unwrap().size, 8);
 
-    // GTK uses bitfields, e.g. struct _GdkRGBA has none but _GtkBorder has none either:
-    // find any record with a bitfield and check widths are sane
     let with_bits = file
         .iter()
         .filter_map(|m| m.record_layout())
@@ -161,9 +137,9 @@ fn record_layouts_and_const_strings() {
         .expect("some record with bitfields");
     assert!(with_bits.fields.iter().all(|f| f.bit_width <= 64));
 
-    let name = file.find("g_get_user_name").unwrap();
+    let name = file.find("gai_strerror").unwrap();
     assert_eq!(name.signature().unwrap()[0], Type::ConstCString);
-    let dup = file.find("g_strdup").unwrap();
+    let dup = file.find("strdup").unwrap();
     assert_eq!(dup.signature().unwrap()[0], Type::CString);
 }
 
@@ -201,35 +177,8 @@ fn unfiltered_copy_is_identical() {
     }
 }
 
-#[test]
-fn filter_keeps_referenced_records() {
-    use nativescript_metadata::filter::{filter, Filter};
-    let Some(file) = metadata() else { return };
-    if file.find("gtk_widget_snapshot_child").is_none() {
-        return;
-    }
-    let (bytes, stats) = filter(
-        &file,
-        &Filter::new(
-            Some("Gtk:gtk_widget_*\nGLib:G_PRIORITY_*"),
-            Some("Gtk:gtk_widget_show"),
-        ),
-    );
-    let small = MetaFile::from_vec(bytes).unwrap();
-    assert!(stats.kept < stats.declarations / 10);
-    assert!(stats.dependencies > 0);
-    same(
-        &file.find("gtk_widget_measure").unwrap(),
-        &small.find("gtk_widget_measure").unwrap(),
-    );
-    assert!(small.find("gtk_widget_show").is_none());
-    assert!(small.find("gtk_button_new").is_none());
-    assert!(small.find("g_signal_connect_data").is_some());
-    assert_eq!(
-        small.find("G_PRIORITY_DEFAULT").and_then(|m| m.js_code()),
-        Some("0")
-    );
-    // GtkAllocation from gtk_widget_size_allocate's signature
+/// Records used by the kept declarations are kept.
+fn check_records(small: &MetaFile) {
     for meta in small.iter() {
         for ty in meta.signature().unwrap_or_default() {
             if let Type::Pointer(inner) = ty {

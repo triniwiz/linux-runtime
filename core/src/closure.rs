@@ -356,9 +356,16 @@ mod registers {
             regs.fret[0] = regs.floats[0] + regs.floats[7];
         }
 
+        /// None only where harmonyos/scripts/test.sh denies executable memory.
+        fn closure(handler: RegisterHandler, userdata: *mut c_void) -> Option<RegisterClosure> {
+            let closure = RegisterClosure::new(handler, userdata);
+            assert!(closure.is_some() || std::env::var_os("LD_PRELOAD").is_some());
+            closure
+        }
+
         #[test]
         fn registers_reach_the_handler_and_back() {
-            let closure = RegisterClosure::new(add, 100 as *mut c_void).unwrap();
+            let Some(closure) = closure(add, 100 as *mut c_void) else { return };
             type Ints = unsafe extern "C" fn(u64, u64, u64, u64, u64, u64) -> u128;
             type Floats = unsafe extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> f64;
             let ints: Ints = unsafe { std::mem::transmute(closure.code) };
@@ -379,7 +386,7 @@ mod registers {
                 let regs = unsafe { &mut *regs };
                 regs.ret[0] = regs.ints[6] * 10 + regs.ints[7];
             }
-            let closure = RegisterClosure::new(last, std::ptr::null_mut()).unwrap();
+            let Some(closure) = closure(last, std::ptr::null_mut()) else { return };
             type Eight = unsafe extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
             let f: Eight = unsafe { std::mem::transmute(closure.code) };
             assert_eq!(unsafe { f(1, 2, 3, 4, 5, 6, 7, 8) }, 78);
@@ -387,7 +394,7 @@ mod registers {
 
         #[test]
         fn released_stubs_are_quarantined() {
-            let first = RegisterClosure::new(add, std::ptr::null_mut()).unwrap();
+            let Some(first) = closure(add, std::ptr::null_mut()) else { return };
             let code = first.code;
             drop(first);
             let again: Vec<_> = (0..QUARANTINE)

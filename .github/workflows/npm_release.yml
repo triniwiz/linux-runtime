@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engines/hermes/vendor
-          key: hermes-${{ runner.arch }}-${{ hashFiles('engines/hermes/build-hermes.sh', 'engines/hermes/csrc/**') }}
+          key: hermes-${{ runner.arch }}-${{ hashFiles('engines/hermes/*.sh', 'engines/hermes/csrc/**') }}
       - name: Build Hermes
         if: ${{ contains(needs.setup.outputs.engines, 'hermes') }}
         run: |

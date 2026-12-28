@@ -3,7 +3,7 @@
 use crate::ffi::{CFunction, ClosureData};
 use crate::js::Js;
 use crate::sys::*;
-use nativescript_core::glib::MainContext;
+use nativescript_core::main_loop::MainLoop;
 use nativescript_core::Native;
 use nativescript_metadata::{MetaId, MetaSet};
 use std::cell::{Cell, RefCell};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub struct State {
     pub native: Native,
     pub env: napi_env,
-    pub main_context: MainContext,
+    pub main_loop: MainLoop,
     pub thread: std::thread::ThreadId,
     pub functions: RefCell<HashMap<MetaId, Rc<CFunction>>>,
     /// by address, as signal handlers are freed one at a time
@@ -31,7 +31,7 @@ pub struct State {
     pub struct_classes: RefCell<HashMap<u32, napi_ref>>,
     /// struct constructor globals by type index
     pub struct_ctors: RefCell<HashMap<u32, napi_ref>>,
-    pub gobjects: crate::gobject::GObjects,
+    pub platform: crate::platform::Data,
     /// set once the env is freed: finalizers run by the engine's teardown can't use it
     pub closing: Cell<bool>,
     pub timers: RefCell<HashMap<u32, crate::event_loop::Timer>>,
@@ -63,10 +63,11 @@ impl std::ops::Deref for State {
 
 impl State {
     pub fn new(meta: Arc<MetaSet>, env: napi_env) -> Self {
+        let platform = crate::platform::Data::new();
         State {
             native: Native::new(meta),
             env,
-            main_context: MainContext::for_current_thread(),
+            main_loop: platform.main_loop(),
             thread: std::thread::current().id(),
             functions: Default::default(),
             closures: Default::default(),
@@ -75,7 +76,7 @@ impl State {
             reference_ctor: Cell::new(std::ptr::null_mut()),
             struct_classes: Default::default(),
             struct_ctors: Default::default(),
-            gobjects: Default::default(),
+            platform,
             closing: Cell::new(false),
             timers: Default::default(),
             next_timer: Cell::new(0),
@@ -131,8 +132,8 @@ pub struct Handle {
     pub keep: Vec<napi_ref>,
     /// interop.adopt: native function freeing `address` when the handle is collected
     pub free: usize,
-    /// the JS object of a GObject: collecting it releases the GObject
-    pub token: Option<std::rc::Rc<crate::gobject::Token>>,
+    /// the JS object of a native one: collecting it releases that
+    pub token: Option<std::rc::Rc<crate::platform::objects::Token>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,7 +174,7 @@ unsafe extern "C" fn finalize_handle(env: napi_env, data: *mut c_void, _: *mut c
         free_adopted(h.free, h.address);
     }
     if let Some(token) = h.token.take() {
-        crate::gobject::collected(token);
+        crate::platform::objects::collected(token);
     }
     if current().is_some_and(|st| st.closing.get()) {
         return;

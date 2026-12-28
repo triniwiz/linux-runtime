@@ -1,12 +1,12 @@
 //! V8 over Node-API: napi-android's v8-api.cpp on rusty_v8. The platform is
-//! set up here since the C++ shim can't create one (libc++ vs libstdc++).
+//! set up here since the C++ shim can't create one.
 
 use std::ffi::{c_char, CStr};
 use std::sync::OnceLock;
 
 static PLATFORM: OnceLock<v8::SharedRef<v8::Platform>> = OnceLock::new();
 
-/// Hands V8 ICU's data before `V8::initialize`, from @nativescript/linux-icu (or the
+/// Hands V8 ICU's data before `V8::initialize`, from libnativescript_icu.so (or the
 /// `embed-icu` build); see `nativescript_core::icu`.
 fn init_icu() {
     use nativescript_core::icu;
@@ -18,6 +18,9 @@ pub fn init(flags: &str) {
     PLATFORM.get_or_init(|| {
         if !flags.is_empty() {
             v8::V8::set_flags_from_string(flags);
+        }
+        if nativescript_core::platform::jitless() {
+            v8::V8::set_flags_from_string("--jitless");
         }
         init_icu();
         let platform = v8::new_default_platform(0, false).make_shared();

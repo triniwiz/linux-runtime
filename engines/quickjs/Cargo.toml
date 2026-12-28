@@ -1,6 +1,6 @@
 [package]
 name = "nativescript-quickjs"
-description = "NativeScript Linux runtime on QuickJS (quickjs-ng + napi-android Node-API shim)"
+description = "NativeScript runtime on QuickJS (quickjs-ng + napi-android Node-API shim)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

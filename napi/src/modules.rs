@@ -3,7 +3,7 @@
 use crate::js::*;
 use crate::state::{state, State};
 use crate::sys::*;
-use nativescript_core::resolve::{dir_of, format_of, is_builtin, read_source, resolve, Format, Kind};
+use nativescript_core::resolve::{dir_of, format_of, is_builtin, is_system_module, read_source, resolve, Format, Kind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
@@ -42,6 +42,9 @@ pub fn set_builtin_loader(js: Js, name: String, loader: napi_value) {
     }
 }
 
+/// Name of the loader for the platform's modules.
+const SYSTEM_LOADER: &str = "@";
+
 /// A registered builtin, or the `ns:native/...` namespace builtins.js resolves; None with an
 /// exception pending when that throws.
 pub fn builtin(js: Js, name: &str) -> Option<napi_value> {
@@ -54,6 +57,12 @@ pub fn builtin(js: Js, name: &str) -> Option<napi_value> {
             return None;
         };
         js.delete_ref(loader);
+        set_builtin(js, name.to_owned(), exports);
+        return Some(exports);
+    }
+    if is_system_module(name) {
+        let loader = BUILTIN_LOADERS.with(|b| b.borrow().get(SYSTEM_LOADER).copied())?;
+        let exports = js.call(js.deref(loader), js.undefined(), &[js.string(name)]).ok()?;
         set_builtin(js, name.to_owned(), exports);
         return Some(exports);
     }
@@ -133,7 +142,7 @@ pub fn load_addon(st: &State, path: &Path) -> Load<napi_value> {
         return Ok(js.deref(*r));
     }
     // addons in the app bundle are loaded from app.nsbundle.unpacked/
-    let disk = nativescript_core::nsbundle::native_path(path)?;
+    let disk = nativescript_core::platform::addon_file(nativescript_core::nsbundle::native_path(path)?);
     let cpath =
         CString::new(disk.to_string_lossy().as_bytes()).map_err(|_| "invalid path".to_string())?;
     PENDING_MODULE.with(|m| m.take());
@@ -153,6 +162,7 @@ pub fn load_addon(st: &State, path: &Path) -> Load<napi_value> {
     } else {
         unsafe { std::mem::transmute::<*mut c_void, AddonInit>(init) }
     };
+    unsafe { nativescript_core::platform::bind_addon(init as *const c_void) };
     *st.module_file.borrow_mut() =
         CString::new(nativescript_core::resolve::path_to_file_url(path)).unwrap_or_default();
     let exports = js.object();

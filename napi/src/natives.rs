@@ -8,7 +8,7 @@ use std::time::Instant;
 
 type Cb = unsafe extern "C" fn(napi_env, napi_callback_info) -> napi_value;
 
-fn start() -> Instant {
+pub(crate) fn start() -> Instant {
     static START: OnceLock<Instant> = OnceLock::new();
     *START.get_or_init(Instant::now)
 }
@@ -335,9 +335,7 @@ pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
     }
     #[cfg(feature = "module_runner")]
     js.set(natives, "devHost", js.function("devHost", Some(dev_host), std::ptr::null_mut()));
-    for (name, cb) in crate::gobject::NATIVES {
-        js.set(natives, name, js.function(name, Some(cb), std::ptr::null_mut()));
-    }
+    crate::platform::install(js, natives);
     crate::app_bundle::install(js, natives);
     let items: Vec<napi_value> = argv.iter().map(|a| js.string(a)).collect();
     js.set(natives, "argv", js.array(&items));
@@ -346,6 +344,7 @@ pub fn create(js: Js, argv: &[String], engine: &str) -> napi_value {
         "aarch64" => "arm64",
         other => other,
     };
+    js.set(natives, "platform", js.string(nativescript_core::platform::NAME));
     js.set(natives, "arch", js.string(arch));
     js.set(natives, "engine", js.string(engine));
     js.set(natives, "pid", js.int(std::process::id() as i32));

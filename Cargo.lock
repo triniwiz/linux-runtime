@@ -710,6 +710,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsvm-standin"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "nativescript-napi",
+ "nativescript-v8",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -809,6 +818,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nativescript"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nativescript-core",
+ "nativescript-hermes",
+ "nativescript-jsvm",
+ "nativescript-metadata",
+ "nativescript-napi",
+ "nativescript-napi-buffer",
+ "nativescript-quickjs",
+ "nativescript-runtime",
+ "nativescript-v8",
+ "serde_json",
+]
+
+[[package]]
 name = "nativescript-cli"
 version = "0.1.0"
 dependencies = [
@@ -842,6 +868,15 @@ dependencies = [
 
 [[package]]
 name = "nativescript-jsc"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "nativescript-napi",
+ "nativescript-napi-buffer",
+]
+
+[[package]]
+name = "nativescript-jsvm"
 version = "0.1.0"
 dependencies = [
  "cc",

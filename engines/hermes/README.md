@@ -27,3 +27,8 @@ Notes:
   tracker, which (as in React Native) waits 100 ms (TypeError, ReferenceError) or 2 s first
 - ES modules run through the shared module runner (Hermes has no `import`/`export` parser)
 - no inspector (`HERMES_ENABLE_DEBUGGER=OFF`) and no `Intl`
+
+For HarmonyOS, `harmonyos/scripts/build-hermes.sh` cross-compiles the same sources into
+`target/hermes/<arch>`, with a `hermesc` for the build machine. It links the system's `libicu.so` and
+drops the include of `unicode/uniset.h`, which the SDK lacks and only `Intl` uses. `common.sh` has what
+both builds share.

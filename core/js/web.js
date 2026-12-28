@@ -421,7 +421,7 @@
   const process = {
     argv: natives.argv,
     env,
-    platform: 'linux',
+    platform: natives.platform,
     arch: natives.arch || 'x64',
     pid: natives.pid,
     version: 'v22.0.0',

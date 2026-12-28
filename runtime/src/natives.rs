@@ -363,6 +363,7 @@ pub fn create<'s>(scope: &mut v8::PinScope<'s, '_>, argv: &[String]) -> v8::Loca
         other => other,
     };
     for (k, v) in [
+        ("platform", nativescript_core::platform::NAME.to_owned()),
         ("arch", arch.to_owned()),
         ("v8", v8::V8::get_version().to_owned()),
     ] {
