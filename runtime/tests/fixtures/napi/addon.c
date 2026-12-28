@@ -336,6 +336,19 @@ static napi_value ArrayBuffersWithoutData(napi_env env, napi_callback_info info)
   return r;
 }
 
+static napi_value EchoBigInt(napi_env env, napi_callback_info info) {
+  size_t argc = 1, count = 0;
+  napi_value arg, r;
+  int sign;
+  uint64_t words[4];
+  CHECK(napi_get_cb_info(env, info, &argc, &arg, NULL, NULL));
+  CHECK(napi_get_value_bigint_words(env, arg, NULL, &count, NULL));
+  if (count > 4) return NULL;
+  CHECK(napi_get_value_bigint_words(env, arg, &sign, &count, words));
+  CHECK(napi_create_bigint_words(env, sign, count, words, &r));
+  return r;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
       {"add", NULL, Add, NULL, NULL, NULL, napi_default, NULL},
@@ -356,6 +369,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"wrapSemantics", NULL, WrapSemantics, NULL, NULL, NULL, napi_default, NULL},
       {"holdUntilExit", NULL, HoldUntilExit, NULL, NULL, NULL, napi_default, NULL},
       {"arrayBuffersWithoutData", NULL, ArrayBuffersWithoutData, NULL, NULL, NULL, napi_default, NULL},
+      {"echoBigInt", NULL, EchoBigInt, NULL, NULL, NULL, napi_default, NULL},
   };
   napi_property_descriptor counter_props[] = {
       {"inc", NULL, CounterInc, NULL, NULL, NULL, napi_default_method, NULL},

@@ -19,6 +19,7 @@ eq([fromNative.inc(), fromNative.value, fromNative instanceof addon.Counter], [6
 eq([c, fromNative, {}, Object.create(c)].map(addon.isCounter), [true, true, false, false], 'type tags');
 eq(addon.wrapSemantics(), { wrap: 0, wrapAgain: 1, unwrapPlain: false, keepsFirst: true, taggedBefore: false, tag: 0, tagAgain: 1, tagged: true, otherTag: false, removeWrap: 0, wrapAfterRemove: 0, rewrapped: true }, 'wrap and type tag statuses');
 eq(addon.arrayBuffersWithoutData(), [0, 16, 0], 'array buffers without a data pointer');
+eq([0n, -1n, 2n ** 64n - 1n, -(2n ** 130n) - 7n].map((v) => addon.echoBigInt(v) === v), [true, true, true, true], 'bigint words');
 addon.holdUntilExit();
 const ext = addon.externalBuffer();
 const before = new TextDecoder().decode(ext);

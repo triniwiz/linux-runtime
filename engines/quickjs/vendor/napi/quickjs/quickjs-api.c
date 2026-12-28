@@ -1039,7 +1039,7 @@ JS_CreateBigIntWords(JSContext *context, int signBit, size_t wordCount, const ui
     JSValue thisVar = JS_UNDEFINED;
     const size_t Count = 20;
     const size_t Two = 2;
-    if (wordCount <= 0 || wordCount > Count || words == NULL) {
+    if (wordCount > Count || (wordCount > 0 && words == NULL)) {
         return JS_EXCEPTION;
     }
 
@@ -1973,9 +1973,12 @@ napi_status napi_get_value_bigint_words(napi_env env,
                                         uint64_t *words) {
     CHECK_ARG(env)
     CHECK_ARG(value)
-    CHECK_ARG(sign_bit)
     CHECK_ARG(word_count)
-    CHECK_ARG(words)
+    // both NULL: only the count
+    if (sign_bit != NULL || words != NULL) {
+        CHECK_ARG(sign_bit)
+        CHECK_ARG(words)
+    }
 
     JSValue jsValue = *(JSValue *) value;
 

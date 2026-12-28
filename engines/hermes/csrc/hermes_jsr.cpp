@@ -244,18 +244,28 @@ JS_API int js_is_bytecode(const uint8_t *data, size_t size) {
   return api->isHermesBytecode(data, size) ? 1 : 0;
 }
 
-// Promise jobs, then finalizers. A throwing job leaves its exception pending.
+static napi_status drainJobs(napi_env env, ::hermes::vm::Runtime &vm) {
+  return vm.hasMicrotaskQueue()
+      ? ::hermes::node_api::checkJSErrorStatus(env, vm.drainJobs())
+      : napi_ok;
+}
+
+// Promise jobs, FinalizationRegistry callbacks, then finalizers. A throwing one leaves its
+// exception pending.
 JS_API napi_status js_execute_pending_jobs(napi_env env) {
   if (!current)
     return napi_invalid_arg;
   ::hermes::vm::Runtime &vm = *current->vm;
-  if (vm.hasMicrotaskQueue()) {
-    napi_status status =
-        ::hermes::node_api::checkJSErrorStatus(env, vm.drainJobs());
-    if (status != napi_ok)
-      return status;
-  }
+  napi_status status = drainJobs(env, vm);
+  if (status != napi_ok)
+    return status;
   vm.clearKeptObjects();
+  status = ::hermes::node_api::checkJSErrorStatus(
+      env, vm.cleanUpFinalizationCallbacks());
+  if (status == napi_ok)
+    status = drainJobs(env, vm);
+  if (status != napi_ok)
+    return status;
   current->tasks->run();
   return ::hermes::node_api::runPendingFinalizers(env);
 }

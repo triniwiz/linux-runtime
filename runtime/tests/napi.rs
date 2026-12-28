@@ -63,6 +63,7 @@ fn addon() {
                 "removeWrap": 0, "wrapAfterRemove": 0, "rewrapped": true
             },
             "arrayBuffersWithoutData": [0, 16, 0],
+            "bigints": [true, true, true, true],
             "zeroCopy": ["zero-copy", "Zero-copy"],
             "sum": [6, 99],
             "reference": { "kept": true },
