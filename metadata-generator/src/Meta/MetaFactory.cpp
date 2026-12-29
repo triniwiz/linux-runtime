@@ -6,7 +6,9 @@
 #include <unordered_set>
 #include "Utils.h"
 #include "Utils/StringUtils.h"
+#ifndef _WIN32
 #include "Utils/pstream.h"
+#endif
 #include "ValidateMetaTypeVisitor.h"
 
 using namespace std;
@@ -700,6 +702,9 @@ void MetaFactory::createFromProperty(const clang::ObjCPropertyDecl& property,
 // demangled names of Swift classes. Searching in metadata doesn't work if we
 // keep the mangled ones.
 std::string demangleSwiftName(std::string name) {
+#ifdef _WIN32
+  return name;
+#else
   // Start a long running `swift demangle` process in interactive mode.
   // Use `script` to force a PTY as suggested in
   // https://unix.stackexchange.com/a/61833/347331 Otherwise, `swift demange`
@@ -728,6 +733,7 @@ std::string demangleSwiftName(std::string name) {
                result.end());
 
   return result;
+#endif
 }
 
 void MetaFactory::populateIdentificationFields(const clang::NamedDecl& decl,

@@ -33,7 +33,7 @@ case "$NS_ARCH" in aarch64) abi=arm64-v8a ;; *) abi="$NS_ARCH" ;; esac
 cmake -S "$SRC" -B "$BUILD" "${FLAGS[@]}" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_TOOLCHAIN_FILE="$OHOS_NDK_HOME/build/cmake/ohos.toolchain.cmake" -DOHOS_ARCH="$abi" -DOHOS_STL=c++_static \
     -DIMPORT_HOST_COMPILERS="$WORK/host/ImportHostCompilers.cmake" -DICU_FOUND=1 -DICU_LIBRARIES=icu \
-    -DBOOST_CONTEXT_ASSEMBLER=gas
+    -DBOOST_CONTEXT_ASSEMBLER=gas -DCMAKE_C_FLAGS="-ffile-prefix-map=$SRC=hermes" -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$SRC=hermes"
 cmake --build "$BUILD" --target hermes_ns -j "$JOBS"
 
 hermes_archive "$LLVM/llvm-"
