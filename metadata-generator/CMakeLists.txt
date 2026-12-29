@@ -43,6 +43,8 @@ if (APPLE)
 elseif (WIN32)
     set(LLVM_LINK_LIBS -Wl,--start-group ${LLVM_STATIC_LIBS} -Wl,--end-group psapi shell32 ole32 uuid advapi32 ws2_32 version)
     add_link_options(-static)
+    # LLVM is built with it: another off_t size changes clang's class layouts
+    add_compile_definitions(_FILE_OFFSET_BITS=64)
 else ()
     set(LLVM_LINK_LIBS -Wl,--start-group ${LLVM_STATIC_LIBS} -Wl,--end-group ${ZLIB_STATIC} m pthread dl)
     add_link_options(-static-libstdc++ -static-libgcc)
