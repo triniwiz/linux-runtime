@@ -94,9 +94,10 @@ NS_ENGINE=hermes harmonyos/scripts/build-hap.sh
 - Workers have an ArkTS environment of their own from its first use, for everything that isn't UI: the
   system only allows that on the main thread. ArkTS objects can't be sent between threads, what they
   copy to can. `host` and `on` are the main thread's. The system allows 64 environments at once.
-- Native addons: `require('./some.node')` loads `libsome.so` from the app's `libs/`, as the system
-  runs no code from elsewhere; `some.node` may be empty. Link them with `-lace_napi.z`. Addons get the runtime's Node-API, not the
-  system's, if they export `napi_register_module_v1`, as `NAPI_MODULE` of Node's headers does.
+- Native addons: `require('./some.node')` and `require('system_lib://some.node')` load `libsome.so` from
+  the app's `libs/`, as the system runs no code from elsewhere; `some.node` may be empty. Link them
+  with `-lace_napi.z`. Addons get the runtime's Node-API, not the system's, if they export
+  `napi_register_module_v1`, as `NAPI_MODULE` of Node's headers does.
 
 ### Instances of classes extending ArkTS ones
 

@@ -470,7 +470,8 @@ fn resolve_uncanonical(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, S
         }
         let paths: Vec<PathBuf> = crate::platform::library_dirs().iter().map(|d| d.join(rest)).collect();
         // never from the app bundle
-        return paths.iter().find(|p| p.is_file()).cloned().ok_or_else(|| {
+        let bundled = |p: &&PathBuf| crate::platform::addon_file(p.to_path_buf()).is_file();
+        return paths.iter().find(bundled).cloned().ok_or_else(|| {
             format!(
                 "Cannot find module '{spec}' at '{}'",
                 paths.first().map_or(Path::new(rest), PathBuf::as_path).display()
