@@ -129,7 +129,9 @@ and there is no WebAssembly. `NS_JITLESS=1` or `0` overrides the check.
 ## npm packages
 
 `scripts/pack-npm.sh [version]` builds the packages the NativeScript CLI installs into `dist/npm/`,
-one per engine and one with ICU's data. `PACKAGES="v8 icu"` picks some.
+one per engine and one with ICU's data. `PACKAGES="v8 icu"` picks some. They have this computer's metadata
+tools; `NS_HOST_TOOLS` adds folders with those of others (`linux-x64`, `darwin-x64`, `win32-x64`). `scripts/build-windows-tools.sh`
+builds the Windows ones into `target/host-tools`, with Docker.
 
 ## Tests
 

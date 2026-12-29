@@ -3,6 +3,7 @@
 # Usage: harmonyos/scripts/pack-npm.sh [version]
 #   PACKAGES="v8 hermes quickjs jsvm icu"  which ones, default all
 #   NS_METADATA_GENERATOR=<file>           default metadata-generator/build/bin/metadata-generator
+#   NS_HOST_TOOLS=<dir>                    <platform>-<arch> folders like framework/tools', from other computers
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version="${1:-$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)}"
@@ -14,7 +15,8 @@ host="$(node -p '`${process.platform}-${process.arch}`')"
 [ -x "$generator" ] || { echo "No metadata generator at $generator" >&2; exit 1; }
 
 [ -f "$metadata/metadata.bin" ] || NS_METADATA_GENERATOR="$generator" harmonyos/scripts/generate-metadata.sh aarch64
-(source harmonyos/scripts/env.sh && unset CARGO_BUILD_TARGET && cargo build --release -p nativescript-metadata --bin ns-metadata-filter)
+(source harmonyos/scripts/env.sh && unset CARGO_BUILD_TARGET &&
+  MACOSX_DEPLOYMENT_TARGET=13.0 RUSTFLAGS="$NS_REMAP" cargo build --release -p nativescript-metadata --bin ns-metadata-filter)
 
 package_json() {
   cat <<JSON
@@ -58,6 +60,7 @@ pack_runtime() {
   install -m 755 "$generator" target/release/ns-metadata-filter "$framework/tools/$host/"
   strip "$framework/tools/$host/"{metadata-generator,ns-metadata-filter}
   cp -R "$(dirname "$generator")/lib/clang" "$framework/tools/$host/lib/"
+  [ -z "${NS_HOST_TOOLS:-}" ] || rsync -a --exclude "$host" "$NS_HOST_TOOLS/" "$framework/tools/"
 
   sed -e "s|__NAME__|$name|g" -e "s|__ENGINE__|$on|g" harmonyos/npm/README.md >"$out/README.md"
   package_json "$name" "NativeScript HarmonyOS runtime ($on)" Apache-2.0 '"OpenHarmony", "ArkTS"' \

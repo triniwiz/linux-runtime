@@ -16,7 +16,6 @@
 #include <fstream>
 #include <llvm/Support/Debug.h>
 #include <llvm/Support/Path.h>
-#include <pwd.h>
 #include <sstream>
 
 // Command line parameters
@@ -130,7 +129,7 @@ public:
                 llvm::SmallString<128> path;
                 llvm::sys::path::append(path, cla_outputDtsFolder, "c!" + modulePair.first->getFullModuleName() + ".d.ts");
                 std::error_code error;
-                llvm::raw_fd_ostream file(path.str(), error, llvm::sys::fs::OF_Text);
+                llvm::raw_fd_ostream file(path.str(), error, llvm::sys::fs::OF_None);
                 if (error) {
                     std::cout << error.message();
                     return;
