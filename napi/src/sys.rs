@@ -588,4 +588,26 @@ extern "C" {
         result: *mut napi_value,
     ) -> napi_status;
     pub fn js_execute_pending_jobs(env: napi_env) -> napi_status;
+    /// Before any script runs: scripts of `runtime` can be stopped by setting `terminated`, which
+    /// outlives it, and calling js_terminate.
+    pub fn js_watch_termination(runtime: napi_runtime, terminated: *const bool);
+    /// Stops the running script, from any thread. JSVM can't: its script runs to the end.
+    pub fn js_terminate(runtime: napi_runtime);
+
+    /// Turns the engine's debugger on: 0 if it has none, 1 to serve it through the functions
+    /// below, 2 if it listens on `port` itself.
+    pub fn js_debugger_start(env: napi_env, runtime: napi_runtime, port: u16, host: *const js_debugger_host) -> i32;
+    /// Starts a session. Like the others, from any thread.
+    pub fn js_debugger_connect(runtime: napi_runtime, connection: u64) -> *mut c_void;
+    pub fn js_debugger_receive(session: *mut c_void, json: *const c_char, length: usize);
+    pub fn js_debugger_disconnect(session: *mut c_void);
+}
+
+pub type js_debugger_task = unsafe extern "C" fn(data: *mut c_void, cancelled: bool);
+
+#[repr(C)]
+pub struct js_debugger_host {
+    pub context: *mut c_void,
+    pub post: unsafe extern "C" fn(context: *mut c_void, task: js_debugger_task, data: *mut c_void),
+    pub send: unsafe extern "C" fn(context: *mut c_void, connection: u64, json: *const c_char, length: usize),
 }

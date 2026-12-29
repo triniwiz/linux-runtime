@@ -13,11 +13,11 @@ pub fn package_json(entry: &Path) -> Option<serde_json::Value> {
     crate::resolve::read_json(&dir.join("package.json"))
 }
 
-/// `linux.v8Flags`, plus `$NS_V8_FLAGS` where env overrides are allowed.
+/// `v8Flags` of the platform's key (`linux`, `harmonyos`), plus `$NS_V8_FLAGS` where env overrides are allowed.
 pub fn v8_flags(entry: Option<&Path>) -> String {
     let mut flags = entry
         .and_then(package_json)
-        .and_then(|j| j["linux"]["v8Flags"].as_str().map(str::to_owned))
+        .and_then(|j| j[crate::platform::NAME]["v8Flags"].as_str().map(str::to_owned))
         .unwrap_or_default();
     if fuses::get().is_on(Fuse::EnvOverrides) {
         if let Ok(env) = std::env::var("NS_V8_FLAGS") {

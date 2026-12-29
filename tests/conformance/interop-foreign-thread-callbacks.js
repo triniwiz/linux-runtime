@@ -1,11 +1,12 @@
 const { eq } = require('./harness');
 
 nativescript.ref();
-const js = g_thread_self().toString();
+const js = pthread_self().toString();
 let calls = 0;
-const t = g_thread_new("worker", () => {
+const thread = interop.alloc(8);
+pthread_create(thread, null, () => {
   calls++;
-  eq(g_thread_self().toString(), js, "same thread");
+  eq(pthread_self().toString(), js, "same thread");
   nativescript.unref();
   return null;
 }, null);

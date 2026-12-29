@@ -1,4 +1,4 @@
-//! Event loop on GLib's main context (timers also fire inside GTK main loops).
+//! Timers, microtasks and jobs on the JS thread's main loop.
 //! Microtasks never run in the middle of a C call; C callbacks from other
 //! threads run on the JS thread.
 
@@ -8,34 +8,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex};
 
-use nativescript_core::glib::*;
+use nativescript_core::main_loop::MainLoop;
+use std::time::Duration;
 
 pub struct Timer {
     function: v8::Global<v8::Function>,
     args: Vec<v8::Global<v8::Value>>,
     repeat: bool,
-    /// GSource*, we hold a reference
-    source: usize,
-}
-
-impl Drop for Timer {
-    fn drop(&mut self) {
-        unsafe { g_source_unref(self.source as gpointer) };
-    }
-}
-
-pub use nativescript_core::glib::MainContext;
-
-fn attach(source: gpointer, priority: i32, func: SourceFunc, data: gpointer, st: &State) {
-    unsafe {
-        g_source_set_priority(source, priority);
-        g_source_set_callback(source, func, data, None);
-        g_source_attach(source, st.main_context.context as gpointer);
-    }
+    source: u64,
 }
 
 thread_local! {
-    /// Runtime of the JS thread, for GLib callbacks that only get a gpointer.
     static CURRENT: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
 }
 
@@ -90,7 +73,7 @@ pub fn checkpoint(scope: &mut v8::PinScope<'_, '_>, st: &State) {
     scope.perform_microtask_checkpoint();
     crate::napi::drain_finalizers(st);
     crate::interop::drain_adopted(st);
-    crate::gobject::drain(st);
+    crate::platform::drain(st);
     let rejections = std::mem::take(&mut *st.rejections.borrow_mut());
     for (_, value) in rejections {
         let value = v8::Local::new(scope, &value);
@@ -135,32 +118,8 @@ pub fn schedule_microtasks(st: &State) {
     if st.microtasks_scheduled.replace(true) {
         return;
     }
-    unsafe extern "C" fn run(_: gpointer) -> gboolean {
-        if let Some(st) = current() {
-            with_js(&st, |_| {});
-        }
-        0
-    }
-    unsafe {
-        // attach to the context dispatching this callback (a nested
-        // g_main_loop_run may iterate another context than ours)
-        let current = g_main_current_source();
-        let context = if current.is_null() {
-            std::ptr::null_mut()
-        } else {
-            g_source_get_context(current)
-        };
-        let context = if context.is_null() {
-            st.main_context.context as gpointer
-        } else {
-            context
-        };
-        let source = g_idle_source_new();
-        g_source_set_priority(source, G_PRIORITY_DEFAULT);
-        g_source_set_callback(source, run, std::ptr::null_mut(), None);
-        g_source_attach(source, context);
-        g_source_unref(source);
-    }
+    // native code may run a loop of its own inside ours
+    st.main_loop.innermost().post(|| with_current(|st| with_js(st, |_| {})));
 }
 
 /// Whether the loop has work keeping it alive.
@@ -168,25 +127,24 @@ pub fn alive(st: &State) -> bool {
     !st.timers.borrow().is_empty()
         || st.loop_refs.get() > 0
         || st.microtasks_scheduled.get()
-        || crate::frames::pending(st)
+        || crate::platform::frames::pending(st)
 }
 
-/// Runs the GLib main context until no timers / references are left.
+/// Runs the loop until no timers / references are left.
 pub fn run(st: &State) {
-    let context = st.main_context.context as gpointer;
     with_js(st, |_| {});
     while alive(st) {
-        unsafe { g_main_context_iteration(context, 1) };
+        st.main_loop.iterate(true);
     }
 }
 
-unsafe extern "C" fn timer_fired(data: gpointer) -> gboolean {
-    let id = data as usize as u32;
-    let Some(st) = current() else { return 0 };
+/// Returns whether the timer repeats.
+fn timer_fired(id: u32) -> bool {
+    let Some(st) = current() else { return false };
     let (function, args, repeat) = {
         let timers = st.timers.borrow();
         let Some(timer) = timers.get(&id) else {
-            return 0;
+            return false;
         };
         (timer.function.clone(), timer.args.clone(), timer.repeat)
     };
@@ -202,7 +160,7 @@ unsafe extern "C" fn timer_fired(data: gpointer) -> gboolean {
         function.call(scope, recv, &args);
     });
     // clearInterval() from the callback removes the timer
-    (repeat && st.timers.borrow().contains_key(&id)) as gboolean
+    repeat && st.timers.borrow().contains_key(&id)
 }
 
 fn add_timer<'s>(
@@ -227,21 +185,14 @@ fn add_timer<'s>(
         .map(|i| v8::Global::new(scope, args.get(i)))
         .collect();
     let interval = (delay as u32).max(if repeat { 1 } else { 0 });
-    let source = unsafe { g_timeout_source_new(interval) };
-    attach(
-        source,
-        G_PRIORITY_DEFAULT,
-        timer_fired,
-        id as usize as gpointer,
-        &st,
-    );
+    let source = st.main_loop.add_timer(Duration::from_millis(interval.into()), Box::new(move || timer_fired(id)));
     st.timers.borrow_mut().insert(
         id,
         Timer {
             function: v8::Global::new(scope, function),
             args: extra,
             repeat,
-            source: source as usize,
+            source,
         },
     );
     rv.set(v8::Integer::new_from_unsigned(scope, id).into());
@@ -274,7 +225,7 @@ fn clear_timer<'s>(
     };
     let timer = st.timers.borrow_mut().remove(&id);
     if let Some(timer) = timer {
-        unsafe { g_source_destroy(timer.source as gpointer) };
+        st.main_loop.remove_timer(timer.source);
     }
 }
 
@@ -340,9 +291,8 @@ struct Job {
     cv: Condvar,
 }
 
-/// Runs `f` on the JS thread and waits for it. The JS thread must be
-/// iterating the default main context (our loop, g_main_loop_run, GTK...).
-pub fn run_on_js_thread(context: usize, f: Box<dyn FnOnce() + '_>) {
+/// Runs `f` on the JS thread and waits for it.
+pub fn run_on_js_thread(main_loop: &MainLoop, f: Box<dyn FnOnce() + '_>) {
     // SAFETY: the job lives on this stack frame until the JS thread signals
     // completion, so borrowed data outlives the call.
     let f: Box<dyn FnOnce()> = unsafe { std::mem::transmute(f) };
@@ -351,17 +301,18 @@ pub fn run_on_js_thread(context: usize, f: Box<dyn FnOnce() + '_>) {
         done: Mutex::new(false),
         cv: Condvar::new(),
     };
-    unsafe extern "C" fn dispatch(data: gpointer) -> gboolean {
-        let job = &*(data as *const Job);
+    let address = &job as *const Job as usize;
+    main_loop.post(move || {
+        // SAFETY: the posting thread waits below
+        let job = unsafe { &*(address as *const Job) };
         if let Some(f) = job.run.lock().unwrap().take() {
             f();
         }
-        *job.done.lock().unwrap() = true;
+        // notified under the lock: `job` is gone once the waiter sees `done`
+        let mut done = job.done.lock().unwrap();
+        *done = true;
         job.cv.notify_all();
-        0
-    }
-    // not g_main_context_invoke: it runs inline on this thread when the context is free
-    queue(context, dispatch, &job as *const Job as gpointer);
+    });
     let mut done = job.done.lock().unwrap();
     while !*done {
         done = job.cv.wait(done).unwrap();
@@ -386,61 +337,31 @@ pub fn with_current(f: impl FnOnce(&State)) {
     }
 }
 
-/// Runs `f` on the JS thread owning `context`, from any thread.
-pub fn post(context: usize, release: bool, f: Completion) {
-    struct Job {
-        release: bool,
-        f: Completion,
-    }
-    unsafe extern "C" fn dispatch(data: gpointer) -> gboolean {
-        let job = Box::from_raw(data as *mut Job);
-        if let Some(st) = current() {
-            if job.release {
-                st.loop_refs.set((st.loop_refs.get() - 1).max(0));
-            }
-            let f = job.f;
-            with_js(&st, |scope| f(scope, &st));
-        }
-        0
-    }
-    let data = Box::into_raw(Box::new(Job { release, f })) as gpointer;
-    queue(context, dispatch, data);
-}
-
-/// Runs `f` on the thread owning `context` without entering JS.
-pub fn post_state(context: usize, f: Box<dyn FnOnce(&State) + Send>) {
-    unsafe extern "C" fn dispatch(data: gpointer) -> gboolean {
-        let f = Box::from_raw(data as *mut Box<dyn FnOnce(&State) + Send>);
-        if let Some(st) = current() {
-            f(&st);
-        }
-        0
-    }
-    let data = Box::into_raw(Box::new(f)) as gpointer;
-    queue(context, dispatch, data);
-}
-
-/// SIGUSR1 calls `global.__onLiveSync()` (the CLI signals after syncing files).
-pub fn install_livesync_signal() {
-    use nativescript_core::nsbundle::{fuses, Fuse};
-    // release builds: no LiveSync hook (any same-user process could reset the UI)
-    if !fuses::get().is_on(Fuse::EnvOverrides) {
-        return;
-    }
-    fn fire() {
+/// Runs `f` on the JS thread of `main_loop`, from any thread.
+pub fn post(main_loop: &MainLoop, release: bool, f: Completion) {
+    main_loop.post(move || {
         with_current(|st| {
-            with_js(st, |scope| {
-                let global = scope.get_current_context().global(scope);
-                let key = v8::String::new(scope, "__onLiveSync").unwrap();
-                if let Some(f) = global
-                    .get(scope, key.into())
-                    .and_then(|f| v8::Local::<v8::Function>::try_from(f).ok())
-                {
-                    let recv = v8::undefined(scope).into();
-                    f.call(scope, recv, &[]);
-                }
-            })
-        });
-    }
-    nativescript_core::glib::on_signal(libc::SIGUSR1, fire);
+            if release {
+                end_pending(st);
+            }
+            with_js(st, |scope| f(scope, st));
+        })
+    });
+}
+
+/// Runs `f` on the thread of `main_loop` without entering JS.
+pub fn post_state(main_loop: &MainLoop, f: Box<dyn FnOnce(&State) + Send>) {
+    main_loop.post(move || with_current(|st| f(st)));
+}
+
+/// Calls `global.__onLiveSync()`, the hook @nativescript/core installs.
+pub fn livesync(st: &State) {
+    with_js(st, |scope| {
+        let global = scope.get_current_context().global(scope);
+        let key = v8::String::new(scope, "__onLiveSync").unwrap();
+        if let Some(f) = global.get(scope, key.into()).and_then(|f| v8::Local::<v8::Function>::try_from(f).ok()) {
+            let recv = v8::undefined(scope).into();
+            f.call(scope, recv, &[]);
+        }
+    });
 }

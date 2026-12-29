@@ -2,14 +2,20 @@ use nativescript_runtime::{MetaFile, Runtime};
 use std::path::PathBuf;
 use std::process::Command;
 
+mod common;
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/napi")
 }
 
+/// On HarmonyOS harmonyos/scripts/test.sh builds it.
 fn build_addon() -> Option<PathBuf> {
     let out = fixtures().join("build");
-    std::fs::create_dir_all(&out).ok()?;
     let addon = out.join("addon.node");
+    if cfg!(target_env = "ohos") {
+        return addon.exists().then_some(addon);
+    }
+    std::fs::create_dir_all(&out).ok()?;
     let status = Command::new("cc")
         .args([
             "-shared",
@@ -30,12 +36,9 @@ fn build_addon() -> Option<PathBuf> {
 
 #[test]
 fn addon() {
-    let meta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let meta = common::metadata();
     if !meta.exists() || build_addon().is_none() {
-        eprintln!("skipping: metadata or C compiler missing");
+        eprintln!("skipping: metadata, addon or C compiler missing");
         return;
     }
     let mut rt = Runtime::new(MetaFile::open(meta).unwrap()).unwrap();
@@ -63,6 +66,7 @@ fn addon() {
                 "removeWrap": 0, "wrapAfterRemove": 0, "rewrapped": true
             },
             "arrayBuffersWithoutData": [0, 16, 0],
+            "bigints": [true, true, true, true],
             "zeroCopy": ["zero-copy", "Zero-copy"],
             "sum": [6, 99],
             "reference": { "kept": true },
@@ -75,12 +79,9 @@ fn addon() {
 
 #[test]
 fn terminated_worker_drops_queued_addon_calls() {
-    let meta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let meta = common::metadata();
     let Some(addon) = build_addon().filter(|_| meta.exists()) else {
-        eprintln!("skipping: metadata or C compiler missing");
+        eprintln!("skipping: metadata, addon or C compiler missing");
         return;
     };
     let mut rt = Runtime::new(MetaFile::open(meta).unwrap()).unwrap();

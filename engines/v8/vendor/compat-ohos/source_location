@@ -1,0 +1,28 @@
+// <source_location> for the SDK's libc++, laid out like the newer one V8 is built with.
+#pragma once
+#include <cstdint>
+
+namespace std {
+class source_location {
+  struct __impl {
+    const char* _M_file_name;
+    const char* _M_function_name;
+    unsigned _M_line;
+    unsigned _M_column;
+  };
+  const __impl* ptr_ = nullptr;
+  using __bsl_ty = decltype(__builtin_source_location());
+
+ public:
+  static consteval source_location current(__bsl_ty ptr = __builtin_source_location()) noexcept {
+    source_location location;
+    location.ptr_ = static_cast<const __impl*>(ptr);
+    return location;
+  }
+  constexpr source_location() noexcept = default;
+  constexpr uint_least32_t line() const noexcept { return ptr_ ? ptr_->_M_line : 0; }
+  constexpr uint_least32_t column() const noexcept { return ptr_ ? ptr_->_M_column : 0; }
+  constexpr const char* file_name() const noexcept { return ptr_ ? ptr_->_M_file_name : ""; }
+  constexpr const char* function_name() const noexcept { return ptr_ ? ptr_->_M_function_name : ""; }
+};
+}  // namespace std

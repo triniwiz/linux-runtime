@@ -3,6 +3,7 @@
 use crate::js::*;
 use crate::marshal::{self, CallCx, Mem};
 use crate::state::{state, State};
+use crate::platform::objects;
 use crate::sys::*;
 use libffi::raw;
 use nativescript_core::call::{
@@ -11,6 +12,7 @@ use nativescript_core::call::{
 use nativescript_core::closure::Closure;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use nativescript_core::closure::{RegisterClosure, Registers};
+use nativescript_core::main_loop::MainLoop;
 use nativescript_metadata::{MetaId, Type};
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -435,8 +437,9 @@ pub fn function_from_pointer(
 pub struct ClosureData {
     /// weak for a signal handler its instance's JS object holds, so the handler doesn't
     /// keep its instance alive
-    function: napi_ref,
-    main_context: usize,
+    pub(crate) function: napi_ref,
+    /// loop of the JS thread, read from foreign threads
+    main_loop: MainLoop,
     signature: Vec<Type>,
     ret_size: usize,
     /// per argument: (float register, register index), for register closures
@@ -446,10 +449,10 @@ pub struct ClosureData {
     ret_float: bool,
     state: *const State,
     closure: Option<ClosureCode>,
-    /// a vfunc of a JS GObject class: `function` is called on the JS object of the
+    /// a virtual function of a JS class: `function` is called on the JS object of the
     /// first argument (true: dispose, which mustn't resurrect it)
     method: Option<bool>,
-    /// a signal handler's: freed when GLib finalizes its closure, not by `interop.release`
+    /// a signal handler's: freed with its connection, not by `interop.release`
     handler: bool,
 }
 
@@ -460,7 +463,7 @@ enum ClosureCode {
 }
 
 impl ClosureData {
-    fn code(&self) -> usize {
+    pub(crate) fn code(&self) -> usize {
         match &self.closure {
             Some(ClosureCode::Ffi(c)) => c.code as usize,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -488,7 +491,7 @@ fn closure_data_for(
     new_closure_data(st, function, signature, None, false, false)
 }
 
-fn new_closure_data(
+pub(crate) fn new_closure_data(
     st: &State,
     function: napi_value,
     signature: &[Type],
@@ -513,7 +516,7 @@ fn new_closure_data(
     }
     let mut data = Box::new(ClosureData {
         function: js.reference(function, !weak as u32),
-        main_context: st.main_context.context,
+        main_loop: st.main_loop.clone(),
         signature: signature.to_vec(),
         ret_size: st.layout(&signature[0])?.size,
         slots,
@@ -536,29 +539,6 @@ fn new_closure_data(
     let ptr = &*data as *const ClosureData;
     st.closures.borrow_mut().insert(ptr as usize, data);
     Ok(ptr)
-}
-
-/// C function pointer for a vfunc slot: calls `method` on the JS object of its first
-/// argument, the instance. Lives as long as the runtime, like the class.
-pub fn method_closure(st: &State, method: napi_value, signature: &[Type], dispose: bool) -> Result<usize, String> {
-    new_closure_data(st, method, signature, Some(dispose), false, false).map(|d| unsafe { (*d).code() })
-}
-
-/// A closure of its own for one signal connection: (C function pointer, closure data
-/// for [`release_handler`]). Connecting a function twice mustn't share one, as either
-/// disconnect frees it. `weak`: the caller keeps `function` alive.
-pub fn handler_closure(st: &State, function: napi_value, signature: &[Type], weak: bool) -> Result<(usize, usize), String> {
-    let data = new_closure_data(st, function, signature, None, true, weak)?;
-    Ok((unsafe { (*data).code() }, data as usize))
-}
-
-/// Frees a signal handler's closure: GLib finalized its GClosure.
-pub fn release_handler(st: &State, data: usize) {
-    let released = st.closures.borrow_mut().remove(&data);
-    if let Some(c) = released {
-        st.js().delete_ref(c.function);
-        st.closure_generation.set(st.closure_generation.get() + 1);
-    }
 }
 
 /// C function pointer calling `function`, cached per (function, signature).
@@ -627,18 +607,15 @@ unsafe extern "C" fn closure_trampoline(
         let (ret, args, data_ptr) = (ret as usize, args as usize, userdata as usize);
         let done = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let signal = done.clone();
-        nativescript_core::glib::invoke(
-            data.main_context,
-            Box::new(move || {
-                invoke_js(
-                    &*(data_ptr as *const ClosureData),
-                    ret as *mut c_void,
-                    args as *mut *mut c_void,
-                );
-                *signal.0.lock().unwrap() = true;
-                signal.1.notify_all();
-            }),
-        );
+        data.main_loop.post(move || {
+            invoke_js(
+                &*(data_ptr as *const ClosureData),
+                ret as *mut c_void,
+                args as *mut *mut c_void,
+            );
+            *signal.0.lock().unwrap() = true;
+            signal.1.notify_all();
+        });
         let mut finished = done.0.lock().unwrap();
         while !*finished {
             finished = done.1.wait(finished).unwrap();
@@ -671,14 +648,14 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
     if let Some(dispose) = data.method {
         let address = (*args as *const usize).read_unaligned();
         if dispose {
-            crate::gobject::enter_dispose(st, address);
+            objects::enter_dispose(st, address);
             disposing = Some(address);
         }
-        match crate::gobject::instance(st, address, dispose) {
+        match objects::instance(st, address, dispose) {
             Some(object) => recv = object,
             None => {
                 if let Some(a) = disposing {
-                    crate::gobject::leave_dispose(st, a);
+                    objects::leave_dispose(st, a);
                 }
                 napi_close_handle_scope(js.0, scope);
                 return;
@@ -707,7 +684,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
     }
     let result = js.call(function, recv, argv);
     if let Some(a) = disposing {
-        crate::gobject::leave_dispose(st, a);
+        objects::leave_dispose(st, a);
     }
     match result {
         Err(_) => crate::event_loop::report_pending(st),

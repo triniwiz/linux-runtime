@@ -3,6 +3,7 @@
 use super::js_api::external_arraybuffer;
 use super::*;
 use crate::event_loop::{self, post};
+use nativescript_core::main_loop::MainLoop;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -362,9 +363,9 @@ pub unsafe extern "C" fn napi_delete_async_work(
     env.status(OK)
 }
 
-fn complete_on_js(context: usize, work: usize, status: napi_status) {
+fn complete_on_js(main_loop: &MainLoop, work: usize, status: napi_status) {
     post(
-        context,
+        main_loop,
         true,
         Box::new(move |scope, _| {
             // complete() usually deletes the work: copy what we need first
@@ -392,7 +393,7 @@ pub unsafe extern "C" fn napi_queue_async_work(env: napi_env, work: *mut AsyncWo
         return env.status(GENERIC_FAILURE);
     }
     event_loop::with_current(event_loop::begin_pending);
-    let context = env.main_context;
+    let main_loop = env.main_loop.clone();
     let work = work as usize;
     let job: Job = Box::new(move || {
         let w = unsafe { &*(work as *const AsyncWork) };
@@ -404,7 +405,7 @@ pub unsafe extern "C" fn napi_queue_async_work(env: napi_env, work: *mut AsyncWo
         }
         unsafe { (w.execute)(w.env, w.data) };
         w.state.store(IDLE, Ordering::SeqCst);
-        complete_on_js(context, work, OK);
+        complete_on_js(&main_loop, work, OK);
     });
     let _ = pool().lock().unwrap().send(job);
     env.status(OK)
@@ -424,7 +425,7 @@ pub unsafe extern "C" fn napi_cancel_async_work(
     {
         return env.status(GENERIC_FAILURE);
     }
-    complete_on_js(env.main_context, work as usize, CANCELLED);
+    complete_on_js(&env.main_loop, work as usize, CANCELLED);
     env.status(OK)
 }
 
@@ -435,7 +436,7 @@ unsafe impl<T> Sync for JsOnly<T> {}
 
 pub struct Tsfn {
     env: usize,
-    main_context: usize,
+    main_loop: MainLoop,
     func: JsOnly<std::cell::RefCell<Option<v8::Global<v8::Function>>>>,
     context: usize,
     call_js: Option<unsafe extern "C" fn(napi_env, napi_value, *mut c_void, *mut c_void)>,
@@ -462,9 +463,9 @@ impl Tsfn {
         if self.scheduled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let context = self.main_context;
+        let main_loop = self.main_loop.clone();
         post(
-            context,
+            &main_loop,
             false,
             Box::new(move |scope, _| unsafe { dispatch(scope, self) }),
         );
@@ -563,7 +564,7 @@ pub unsafe extern "C" fn napi_create_threadsafe_function(
     };
     let t = Arc::new(Tsfn {
         env: env as usize,
-        main_context: e.main_context,
+        main_loop: e.main_loop.clone(),
         func: JsOnly(std::cell::RefCell::new(func)),
         context: context as usize,
         call_js,

@@ -384,10 +384,14 @@ pub const NODE_MODULE: &str = "node:module";
 /// The dev host API, which only loads where remote modules may.
 pub const NS_MODULE: &str = "ns:module";
 
-/// `ns:` and `node:` specifiers, resolved by the engine before any file lookup.
+/// `ns:`, `node:` and the system's modules, resolved by the engine before any file lookup.
 pub fn is_builtin(path: &Path) -> bool {
     let path = path.to_string_lossy();
-    path.starts_with("ns:") || path.starts_with("node:")
+    path.starts_with("ns:") || path.starts_with("node:") || is_system_module(&path)
+}
+
+pub fn is_system_module(name: &str) -> bool {
+    crate::platform::MODULE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 pub fn app_url_to_path(url: &str) -> Option<PathBuf> {
@@ -454,7 +458,7 @@ fn resolve_uncanonical(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, S
     if is_builtin(Path::new(spec)) {
         return Ok(PathBuf::from(spec));
     }
-    // native libraries bundled with the app, in lib/ next to the executable
+    // native libraries bundled with the app
     if let Some(rest) = spec.strip_prefix("system_lib://") {
         if Path::new(rest)
             .components()
@@ -464,20 +468,15 @@ fn resolve_uncanonical(spec: &str, base: &Path, kind: Kind) -> Result<PathBuf, S
                 "Cannot find module '{spec}': not a path inside lib/"
             ));
         }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let path = exe
-            .parent()
-            .map(|d| d.join("lib").join(rest))
-            .unwrap_or_else(|| PathBuf::from(rest));
-        // lib/ sits next to the executable, never in the app bundle
-        return if path.is_file() {
-            Ok(path)
-        } else {
-            Err(format!(
+        let paths: Vec<PathBuf> = crate::platform::library_dirs().iter().map(|d| d.join(rest)).collect();
+        // never from the app bundle
+        let bundled = |p: &&PathBuf| crate::platform::addon_file(p.to_path_buf()).is_file();
+        return paths.iter().find(bundled).cloned().ok_or_else(|| {
+            format!(
                 "Cannot find module '{spec}' at '{}'",
-                path.display()
-            ))
-        };
+                paths.first().map_or(Path::new(rest), PathBuf::as_path).display()
+            )
+        });
     }
     let bare = !(spec.starts_with('/')
         || spec.starts_with('.')
@@ -735,6 +734,8 @@ mod node_module {
         assert_eq!(path, PathBuf::from(NODE_MODULE));
         assert!(is_builtin(&path));
         assert!(is_builtin(Path::new("node:fs")) && !is_builtin(Path::new("nodes:x")));
+        assert_eq!(is_builtin(Path::new("@ohos.window")), cfg!(target_env = "ohos"));
+        assert!(!is_builtin(Path::new("@ohos/axios")));
     }
 
     #[test]

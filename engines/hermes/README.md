@@ -9,8 +9,8 @@ cargo build --release -p nativescript-hermes
 ```
 
 `build-hermes.sh` downloads a pinned hermes-windows revision (`HERMES_REV`, ~43 MB) or uses
-`HERMES_SRC`, and builds two targets with CMake: Hermes VM + Node-API + `csrc/hermes_jsr.cpp`
-(the js_* host API the runtime calls), merged into one `libhermes.a`, and `hermesc`. hermes-windows'
+`HERMES_SRC`, and builds two targets with CMake: Hermes VM + Node-API + `csrc/`
+(the js_* host API the runtime calls, and DevTools over Hermes' CDP agent), merged into one `libhermes.a`, and `hermesc`. hermes-windows'
 own `hermes_api.cpp` (the `jsr_*` API) is Windows-only (WER, inspector stubs), so it isn't built.
 Patches applied to the source:
 
@@ -26,4 +26,10 @@ Notes:
 - promises are Hermes' JS implementation; unhandled rejections are reported through its rejection
   tracker, which (as in React Native) waits 100 ms (TypeError, ReferenceError) or 2 s first
 - ES modules run through the shared module runner (Hermes has no `import`/`export` parser)
-- no inspector (`HERMES_ENABLE_DEBUGGER=OFF`) and no `Intl`
+- no `Intl`
+- the debugger is always built in: it makes scripts about 1% slower and the binary 0.45 MB larger
+
+For HarmonyOS, `harmonyos/scripts/build-hermes.sh` cross-compiles the same sources into
+`target/hermes/<arch>`, with a `hermesc` for the build machine. It links the system's `libicu.so` and
+drops the include of `unicode/uniset.h`, which the SDK lacks and only `Intl` uses. `common.sh` has what
+both builds share.

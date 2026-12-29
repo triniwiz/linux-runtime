@@ -1,24 +1,39 @@
-//! Links libhermes.a from `$NS_HERMES_DIR` or vendor/<arch> (build-hermes.sh)
+//! Links libhermes.a from `$NS_HERMES_DIR`, vendor/<arch> (build-hermes.sh) or
+//! target/hermes/<arch> (harmonyos/scripts/build-hermes.sh)
 //! and copies hermesc beside the binary.
 use std::path::PathBuf;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let ohos = std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "ohos";
+    let (dir, script) = if ohos {
+        ("../../target/hermes", "harmonyos/scripts/build-hermes.sh")
+    } else {
+        ("vendor", "engines/hermes/build-hermes.sh")
+    };
     let dir = std::env::var_os("NS_HERMES_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| manifest.join("vendor").join(std::env::consts::ARCH));
+        .unwrap_or_else(|| manifest.join(dir).join(arch));
     let lib = dir.join("libhermes.a");
     if !lib.exists() {
         panic!(
-            "{} not found: run engines/hermes/build-hermes.sh or set NS_HERMES_DIR",
+            "{} not found: run {script} or set NS_HERMES_DIR",
             lib.display()
         );
     }
     println!("cargo:rustc-link-search=native={}", dir.display());
     // napi_* must stay in the binary for addons
     println!("cargo:rustc-link-lib=static:+whole-archive=hermes");
-    for lib in ["icui18n", "icuuc", "icudata", "stdc++", "m"] {
-        println!("cargo:rustc-link-lib={lib}");
+    if ohos {
+        // the system's
+        println!("cargo:rustc-link-lib=icu");
+        println!("cargo:rustc-link-arg=-lc++_static");
+        println!("cargo:rustc-link-arg=-lc++abi");
+    } else {
+        for lib in ["icui18n", "icuuc", "icudata", "stdc++", "m"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
     }
     println!("cargo:rustc-link-arg-bins=-rdynamic");
     // OUT_DIR is under target/<profile>/build/

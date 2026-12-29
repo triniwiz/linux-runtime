@@ -721,42 +721,31 @@ napi_status napi_create_error(napi_env env, napi_value code, napi_value msg, nap
     return CreateScopedResult(env, error, result);
 }
 
-napi_status
-napi_create_type_error(napi_env env, napi_value code, napi_value msg, napi_value *result) {
+// [linux port] an instance of the constructor, not an Error with its name
+static napi_status CreateNativeError(napi_env env, napi_value code, napi_value msg, napi_value *result, bool range) {
     CHECK_ARG(env)
+    CHECK_ARG(msg)
     CHECK_ARG(result)
 
-    JSValue error = JS_NewError(env->context);
-    JS_SetPropertyStr(env->context, error, "message",
-                      JS_DupValue(env->context, *((JSValue *) msg)));
-
+    JSValue error = range ? JS_NewRangeError(env->context, "%s", "") : JS_NewTypeError(env->context, "%s", "");
+    JS_DefinePropertyValueStr(env->context, error, "message",
+                              JS_DupValue(env->context, *((JSValue *) msg)),
+                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     if (code != NULL) {
         JS_SetPropertyStr(env->context, error, "code",
                           JS_DupValue(env->context, *((JSValue *) code)));
     }
-
-    JS_SetPropertyStr(env->context, error, "name", JS_NewString(env->context, "TypeError"));
-
     return CreateScopedResult(env, error, result);
 }
 
 napi_status
+napi_create_type_error(napi_env env, napi_value code, napi_value msg, napi_value *result) {
+    return CreateNativeError(env, code, msg, result, false);
+}
+
+napi_status
 napi_create_range_error(napi_env env, napi_value code, napi_value msg, napi_value *result) {
-    CHECK_ARG(env)
-    CHECK_ARG(result)
-
-    JSValue error = JS_NewError(env->context);
-    JS_SetPropertyStr(env->context, error, "message",
-                      JS_DupValue(env->context, *((JSValue *) msg)));
-
-    if (code != NULL) {
-        JS_SetPropertyStr(env->context, error, "code",
-                          JS_DupValue(env->context, *((JSValue *) code)));
-    }
-
-    JS_SetPropertyStr(env->context, error, "name", JS_NewString(env->context, "RangeError"));
-
-    return CreateScopedResult(env, error, result);
+    return CreateNativeError(env, code, msg, result, true);
 }
 
 napi_status
@@ -1039,7 +1028,7 @@ JS_CreateBigIntWords(JSContext *context, int signBit, size_t wordCount, const ui
     JSValue thisVar = JS_UNDEFINED;
     const size_t Count = 20;
     const size_t Two = 2;
-    if (wordCount <= 0 || wordCount > Count || words == NULL) {
+    if (wordCount > Count || (wordCount > 0 && words == NULL)) {
         return JS_EXCEPTION;
     }
 
@@ -1973,9 +1962,12 @@ napi_status napi_get_value_bigint_words(napi_env env,
                                         uint64_t *words) {
     CHECK_ARG(env)
     CHECK_ARG(value)
-    CHECK_ARG(sign_bit)
     CHECK_ARG(word_count)
-    CHECK_ARG(words)
+    // both NULL: only the count
+    if (sign_bit != NULL || words != NULL) {
+        CHECK_ARG(sign_bit)
+        CHECK_ARG(words)
+    }
 
     JSValue jsValue = *(JSValue *) value;
 
@@ -4188,6 +4180,8 @@ napi_status qjs_create_napi_env(napi_env *env, napi_runtime runtime) {
     assert(env && runtime);
 
     *env = (napi_env__ *) mi_malloc(sizeof(struct napi_env__));
+    // [linux port] freeing it reads fields nothing else sets
+    memset(*env, 0, sizeof(struct napi_env__));
 
     (*env)->runtime = runtime;
 

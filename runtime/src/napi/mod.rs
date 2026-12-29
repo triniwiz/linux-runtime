@@ -86,7 +86,7 @@ pub struct Env {
     pub(crate) isolate: *mut v8::Isolate,
     /// leaked Global slot, usable as a Local
     context: NonNull<v8::Context>,
-    pub(crate) main_context: usize,
+    pub(crate) main_loop: nativescript_core::main_loop::MainLoop,
     last_error: napi_extended_error_info,
     messages: Vec<CString>,
     pub(crate) exception: Option<v8::Global<v8::Value>>,
@@ -267,7 +267,7 @@ pub fn load_addon<'s>(
         return Ok(v8::Local::new(scope, exports));
     }
     // addons in the app bundle are loaded from app.nsbundle.unpacked/
-    let disk = nativescript_core::nsbundle::native_path(path)?;
+    let disk = nativescript_core::platform::addon_file(nativescript_core::nsbundle::native_path(path)?);
     let cpath =
         CString::new(disk.to_string_lossy().as_bytes()).map_err(|_| "invalid path".to_string())?;
     PENDING_MODULE.with(|m| m.borrow_mut().take());
@@ -291,6 +291,7 @@ pub fn load_addon<'s>(
             .with(|m| m.borrow_mut().take())
             .ok_or_else(|| format!("{}: not a Node-API module", path.display()))?,
     };
+    unsafe { nativescript_core::platform::bind_addon(init as *const c_void) };
     let _version = match sym("node_api_module_get_api_version_v1") {
         p if !p.is_null() => unsafe {
             std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)()
@@ -303,7 +304,7 @@ pub fn load_addon<'s>(
     let mut env = Box::new(Env {
         isolate: st.isolate.get(),
         context,
-        main_context: st.main_context.context,
+        main_loop: st.main_loop.clone(),
         last_error: napi_extended_error_info {
             error_message: std::ptr::null(),
             engine_reserved: std::ptr::null_mut(),

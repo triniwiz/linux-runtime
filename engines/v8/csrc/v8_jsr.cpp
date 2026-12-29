@@ -14,6 +14,7 @@ struct napi_runtime__ {
 
 extern "C" void ns_v8_fatal_error(const char *location, const char *message);
 extern "C" void ns_v8_pump(v8::Isolate *isolate);
+extern "C" void ns_v8_isolate_gone(v8::Isolate *isolate);
 
 static void OnFatalError(const char *location, const char *message) {
     ns_v8_fatal_error(location, message);
@@ -92,6 +93,7 @@ napi_status js_free_napi_env(napi_env env) {
 
 napi_status js_free_runtime(napi_runtime__ *rt) {
     if (!rt) return napi_invalid_arg;
+    ns_v8_isolate_gone(rt->isolate);
     rt->isolate->Dispose();
     delete rt->allocator;
     delete rt;
@@ -117,6 +119,17 @@ napi_status js_execute_pending_jobs(napi_env env) {
     }
     return napi_ok;
 }
+
+void js_watch_termination(napi_runtime__ *, const bool *) {}
+
+void js_terminate(napi_runtime__ *rt) {
+    rt->isolate->TerminateExecution();
+}
+
+int js_debugger_start(napi_env, napi_runtime__ *, uint16_t, const void *) { return 0; }
+void *js_debugger_connect(napi_runtime__ *, uint64_t) { return nullptr; }
+void js_debugger_receive(void *, const char *, size_t) {}
+void js_debugger_disconnect(void *) {}
 
 napi_status js_get_runtime_version(napi_env env, napi_value *version) {
     return napi_create_string_utf8(env, "V8", NAPI_AUTO_LENGTH, version);

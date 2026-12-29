@@ -7,6 +7,7 @@ use crate::event_loop::{hold, post};
 use crate::js::Js;
 use crate::state::current;
 use crate::sys::*;
+use nativescript_core::main_loop::MainLoop;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -25,8 +26,8 @@ macro_rules! arg {
     ($($p:expr),+) => { $( if $p.is_null() { return INVALID_ARG; } )+ };
 }
 
-fn main_context() -> usize {
-    current().map(|st| st.main_context.context).unwrap_or(0)
+fn main_loop() -> MainLoop {
+    current().map_or_else(MainLoop::current, |st| st.main_loop.clone())
 }
 
 fn release_loop() {
@@ -184,7 +185,7 @@ const CANCELLED_STATE: u8 = 3;
 
 pub struct AsyncWork {
     env: napi_env,
-    main_context: usize,
+    main_loop: MainLoop,
     execute: unsafe extern "C" fn(napi_env, *mut c_void),
     complete: Option<unsafe extern "C" fn(napi_env, napi_status, *mut c_void)>,
     data: *mut c_void,
@@ -207,7 +208,7 @@ pub unsafe extern "C" fn napi_create_async_work(
     };
     let work = AsyncWork {
         env,
-        main_context: main_context(),
+        main_loop: main_loop(),
         execute,
         complete,
         data,
@@ -227,9 +228,9 @@ pub unsafe extern "C" fn napi_delete_async_work(
     OK
 }
 
-fn complete_on_js(context: usize, work: usize, status: napi_status) {
+fn complete_on_js(main_loop: &MainLoop, work: usize, status: napi_status) {
     post(
-        context,
+        main_loop,
         true,
         Box::new(move |_| {
             // complete() usually deletes the work: copy what we need first
@@ -253,7 +254,7 @@ pub unsafe extern "C" fn napi_queue_async_work(env: napi_env, work: *mut AsyncWo
     if let Some(st) = current() {
         hold(st);
     }
-    let context = (*work).main_context;
+    let main_loop = (*work).main_loop.clone();
     let work = work as usize;
     let job: Job = Box::new(move || {
         let w = unsafe { &*(work as *const AsyncWork) };
@@ -265,7 +266,7 @@ pub unsafe extern "C" fn napi_queue_async_work(env: napi_env, work: *mut AsyncWo
         }
         unsafe { (w.execute)(w.env, w.data) };
         w.state.store(IDLE, Ordering::SeqCst);
-        complete_on_js(context, work, OK);
+        complete_on_js(&main_loop, work, OK);
     });
     let _ = pool().lock().unwrap().send(job);
     OK
@@ -284,13 +285,13 @@ pub unsafe extern "C" fn napi_cancel_async_work(
     {
         return GENERIC_FAILURE;
     }
-    complete_on_js((*work).main_context, work as usize, CANCELLED);
+    complete_on_js(&(*work).main_loop, work as usize, CANCELLED);
     OK
 }
 
 pub struct Tsfn {
     env: usize,
-    main_context: usize,
+    main_loop: MainLoop,
     /// napi_ref, JS thread only
     func: usize,
     context: usize,
@@ -319,8 +320,8 @@ impl Tsfn {
         if self.scheduled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let context = self.main_context;
-        post(context, false, Box::new(move |_| unsafe { dispatch(self) }));
+        let main_loop = self.main_loop.clone();
+        post(&main_loop, false, Box::new(move |_| unsafe { dispatch(self) }));
     }
 }
 
@@ -408,7 +409,7 @@ pub unsafe extern "C" fn napi_create_threadsafe_function(
     };
     let t = Arc::new(Tsfn {
         env: env as usize,
-        main_context: main_context(),
+        main_loop: main_loop(),
         func,
         context: context as usize,
         call_js,
@@ -676,7 +677,7 @@ pub unsafe extern "C" fn node_api_post_finalizer(
     };
     let (env, data, hint) = (env as usize, data as usize, hint as usize);
     post(
-        main_context(),
+        &main_loop(),
         false,
         Box::new(move |_| unsafe { cb(env as napi_env, data as *mut c_void, hint as *mut c_void) }),
     );

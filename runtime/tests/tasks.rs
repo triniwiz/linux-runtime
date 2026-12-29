@@ -1,11 +1,9 @@
 use nativescript_runtime::{MetaFile, Runtime};
-use std::path::PathBuf;
+
+mod common;
 
 fn run(source: &str) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let path = common::metadata();
     if !path.exists() {
         return;
     }
@@ -17,7 +15,8 @@ fn run(source: &str) {
 /// V8 resolves async compiles from its worker threads; the idle loop must wake for it.
 #[test]
 fn background_results_wake_the_loop() {
-    run(r#"
+    run(r#"(() => {
+      if (typeof WebAssembly === 'undefined') return; // jitless
       // (func (export "ans") (result i32) i32.const 42)
       const bytes = new Uint8Array([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -31,5 +30,5 @@ fn background_results_wake_the_loop() {
         clearTimeout(timeout);
         if (instance.exports.ans() !== 42) throw new Error('wrong result');
       });
-    "#);
+    })()"#);
 }

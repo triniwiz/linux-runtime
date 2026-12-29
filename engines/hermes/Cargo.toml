@@ -1,6 +1,6 @@
 [package]
 name = "nativescript-hermes"
-description = "NativeScript Linux runtime on Hermes (microsoft/hermes-windows' Node-API, built for Linux)"
+description = "NativeScript runtime on Hermes (microsoft/hermes-windows' Node-API)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,7 @@ path = "src/main.rs"
 [dependencies]
 nativescript-napi = { path = "../../napi", features = ["compat"] }
 nativescript-napi-buffer = { path = "../buffer" }
+
+[dev-dependencies]
+tungstenite = "0.24"
+serde_json = "1"

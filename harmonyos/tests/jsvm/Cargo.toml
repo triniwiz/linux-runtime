@@ -1,0 +1,18 @@
+[package]
+name = "jsvm-standin"
+description = "Stands in for the system's libjsvm.so in the test container: JSVM-API over engines/v8"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "jsvm"
+crate-type = ["cdylib"]
+test = false
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+nativescript-v8 = { path = "../../../engines/v8" }
+nativescript-napi = { path = "../../../napi", features = ["compat"] }

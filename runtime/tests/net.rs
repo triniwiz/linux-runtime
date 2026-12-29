@@ -1,13 +1,11 @@
 use nativescript_runtime::{MetaFile, Runtime};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+
+mod common;
 
 fn runtime() -> Option<Runtime> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let path = common::metadata();
     path.exists()
         .then(|| Runtime::new(MetaFile::open(path).unwrap()).unwrap())
 }

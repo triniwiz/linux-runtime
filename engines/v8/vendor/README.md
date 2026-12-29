@@ -8,3 +8,4 @@ Vendored from NativeScript/windows packages/windows-v8/vendor (napi-android's V8
   (anything not made by napi_define_class), as Node allows wrapping any object
 - napi_wrap fails with napi_invalid_arg on an object that is already wrapped, as in Node
 - napi_get_version is weak: nativescript-napi's compat provides it
+- compat-ohos: `<source_location>`, which the HarmonyOS SDK's libc++ lacks

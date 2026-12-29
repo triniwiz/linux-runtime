@@ -1,9 +1,11 @@
 [package]
 name = "nativescript-v8"
-description = "NativeScript Linux runtime on V8 over Node-API (napi-android V8 shim on rusty_v8), for parity and benchmarks with the raw V8 runtime"
+description = "NativeScript runtime on V8 over Node-API (napi-android V8 shim on rusty_v8), for parity and benchmarks with the raw V8 runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# DEP_NS_V8_NAPI_INCLUDE: V8's headers
+links = "ns_v8_napi"
 
 [[bin]]
 name = "ns-linux-v8"
@@ -22,3 +24,6 @@ v8.workspace = true
 # Bundles ICU's data (~10.8 MB) into the runtime instead of taking it from
 # @nativescript/linux-icu (lib/libnativescript_icu.so) at startup.
 embed-icu = ["nativescript-core/embed-icu"]
+
+[dev-dependencies]
+tungstenite = "0.24"

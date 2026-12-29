@@ -1,10 +1,10 @@
 const { eq } = require('./harness');
 
-eq(typeof g_get_user_name(), "string", "const char* returns are strings");
-const dup = g_strdup("owned");
+eq(typeof gai_strerror(-2), "string", "const char* returns are strings");
+const dup = strdup("owned");
 eq(dup instanceof interop.Pointer, true, "char* returns stay Pointers");
 eq(interop.stringFromCString(dup), "owned", "read owned string");
-g_free(dup);
+free(dup);
 
 // interop.cstring outlives the call, unlike temporary strings
 const src = interop.cstring("77tail");

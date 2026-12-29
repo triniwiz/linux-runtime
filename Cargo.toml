@@ -13,8 +13,11 @@ members = [
     "engines/v8",
     "engines/jsc",
     "engines/hermes",
+    "engines/jsvm",
+    "harmonyos/nativescript",
+    "harmonyos/tests/jsvm",
 ]
-# jsc and hermes need an engine library (system JavaScriptCore, engines/hermes/build-hermes.sh)
+# jsvm and harmonyos/ only build for HarmonyOS; jsc and hermes need an engine library (system JavaScriptCore, engines/hermes/build-hermes.sh)
 default-members = [
     "metadata",
     "core",

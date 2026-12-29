@@ -25,3 +25,6 @@ which exports the same C API, the JSWeak* calls the shim uses and a few JSC inte
 - `new` on a class returns `this` when its constructor returns no object
 - `napi_type_tag_object` / `napi_check_object_type_tag`; wrapping twice fails with `napi_invalid_arg`
 - `napi_define_class` instances keep their wrapper info as private data
+- BigInt words of any size and sign: negative ones failed, and only 64 bits were read
+- workers: the property key cache and the global lookup are per thread, and a watchdog lets
+  `js_terminate` stop a script

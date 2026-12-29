@@ -1,6 +1,6 @@
 [package]
 name = "nativescript-napi"
-description = "NativeScript Linux runtime written against Node-API (engine independent)"
+description = "NativeScript runtime for Linux and HarmonyOS written against Node-API (engine independent)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,13 +15,16 @@ serde_json = "1"
 # module_runner: ES module transform (oxc pinned)
 oxc = { version = "=0.145.0", default-features = false, features = ["semantic", "codegen", "ast_visit"], optional = true }
 oxc_transformer_plugins = { version = "=0.145.0", optional = true }
-ureq = { version = "2", optional = true }
+
+# doctests would need an engine to link
+[lib]
+doctest = false
 
 [features]
 default = ["engine", "module_runner"]
-# runs its own engine through the js_* host functions (off: a Node-API addon, see addon.rs)
-engine = []
+# runs its own engine through the js_* host functions (off: a Node-API addon: src/platform/linux/addon.rs)
+engine = ["nativescript-core/net"]
 # ES modules through a JS module runner (engines without a module loader)
-module_runner = ["engine", "dep:oxc", "dep:oxc_transformer_plugins", "dep:ureq"]
+module_runner = ["engine", "dep:oxc", "dep:oxc_transformer_plugins"]
 # node_api.h functions for engines whose shim lacks them
 compat = []

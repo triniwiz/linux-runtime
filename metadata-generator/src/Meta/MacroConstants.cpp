@@ -1,4 +1,5 @@
 #include "MacroConstants.h"
+#include <llvm/Support/JSON.h>
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Expr.h>
@@ -69,6 +70,32 @@ static bool isReservedWord(const std::string& name)
 {
     static const std::unordered_set<std::string> words{ "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "let", "static", "implements", "interface", "package", "private", "protected", "public", "await", "undefined", "NaN", "Infinity" };
     return words.count(name) > 0;
+}
+
+llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fileSystemFor(const std::string& source, const std::vector<std::string>& clangArgs)
+{
+    auto overlay = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
+    auto files = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+    overlay->pushOverlay(files);
+    files->addFile("umbrella.h", 0, llvm::MemoryBuffer::getMemBufferCopy(source));
+
+    auto flag = std::find(clangArgs.begin(), clangArgs.end(), "-ivfsoverlay");
+    if (flag == clangArgs.end() || ++flag == clangArgs.end()) {
+        return overlay;
+    }
+    auto read = [](llvm::StringRef path) {
+        auto buffer = llvm::MemoryBuffer::getFile(path);
+        if (!buffer) {
+            throw std::runtime_error("can't read " + path.str());
+        }
+        return std::move(*buffer);
+    };
+    auto json = llvm::cantFail(llvm::json::parse(read(*flag)->getBuffer()));
+    for (auto& root : *json.getAsObject()->getArray("roots")) {
+        auto& file = *root.getAsObject();
+        files->addFile(*file.getString("name"), 0, read(*file.getString("external-contents")));
+    }
+    return overlay;
 }
 
 std::vector<MacroCandidate> collectMacroCandidates(clang::Preprocessor& preprocessor, clang::HeaderSearch& headerSearch, ModulesBlacklist& blacklist, const std::unordered_set<std::string>& taken)
@@ -237,7 +264,7 @@ std::vector<std::unique_ptr<EnumConstantMeta>> evaluateMacros(const std::vector<
         probes << "static __auto_type " << PROBE << i << " = (" << candidates[i].name << ");\n";
     }
     std::vector<std::optional<Value>> values(candidates.size());
-    clang::tooling::runToolOnCodeWithArgs(std::make_unique<ProbeAction>(values), probes.str(), clangArgs, "umbrella.h", "metadata-generator");
+    clang::tooling::runToolOnCodeWithArgs(std::make_unique<ProbeAction>(values), probes.str(), fileSystemFor(probes.str(), clangArgs), clangArgs, "umbrella.h", "metadata-generator");
 
     for (size_t i = 0; i < candidates.size(); i++) {
         if (!values[i]) {

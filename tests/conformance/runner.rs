@@ -8,9 +8,15 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().find(|p| p.join("tests/conformance/harness.js").exists()).unwrap().to_path_buf()
 }
 
+/// harmonyos/scripts/test.sh builds the addon, the ICU library and the metadata.
+const OHOS: bool = cfg!(target_env = "ohos");
+
 /// The addon used by napi-addon.js, `None` without a C compiler.
 fn build_addon(repo: &Path) -> Option<()> {
     let fixtures = repo.join("runtime/tests/fixtures/napi");
+    if OHOS {
+        return fixtures.join("build/addon.node").exists().then_some(());
+    }
     std::fs::create_dir_all(fixtures.join("build")).ok()?;
     let status = Command::new("cc")
         .args(["-shared", "-fPIC", "-O2", "-DNODE_GYP_MODULE_NAME=addon", "-I"])
@@ -24,26 +30,55 @@ fn build_addon(repo: &Path) -> Option<()> {
     status.success().then_some(())
 }
 
-/// @nativescript/linux-icu's library for the V8 engines (web-intl.js), `None` without a C
+/// The ICU data library for the V8 engines (web-intl.js), `None` without a C
 /// compiler. One folder per engine binary: the engines' suites run at the same time.
 fn build_icu(repo: &Path, bin: &str) -> Option<PathBuf> {
+    let arch = if cfg!(target_arch = "x86_64") { "x64" } else { "arm64" };
+    if OHOS {
+        return Some(repo.join("target/icu").join(arch).join("libnativescript_icu.so")).filter(|p| p.exists());
+    }
     let name = Path::new(bin).file_name()?.to_string_lossy().into_owned();
     let out = repo.join("target/icu-test").join(name);
     let status = Command::new("bash").arg(repo.join("scripts/build-icu.sh")).arg(&out).current_dir(repo).status().ok()?;
-    let arch = if cfg!(target_arch = "x86_64") { "x64" } else { "arm64" };
     status.success().then(|| out.join(arch).join("libnativescript_icu.so"))
 }
 
-/// Serves tests/conformance/http-fixtures for HTTP module imports; returns its origin.
+/// Serves tests/conformance/http-fixtures for HTTP module imports, and /echo, /json and /redirect
+/// for fetch; returns its origin.
 fn http_fixtures(dir: PathBuf) -> String {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            let mut line = String::new();
-            let _ = BufReader::new(&stream).read_line(&mut line);
-            let target = line.split_whitespace().nth(1).unwrap_or("/");
+            let mut reader = BufReader::new(&stream);
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(n) if n > 0 && !line.trim().is_empty() => head.push(line.trim().to_owned()),
+                    _ => break,
+                }
+            }
+            let header = |name: &str| {
+                let values = head.iter().skip(1).filter_map(|h| h.split_once(": "));
+                values.filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned()).next().unwrap_or_default()
+            };
+            let mut body = vec![0; header("content-length").parse().unwrap_or(0)];
+            let _ = reader.read_exact(&mut body);
+            let mut request = head.first().map(String::as_str).unwrap_or("").split_whitespace();
+            let (method, target) = (request.next().unwrap_or(""), request.next().unwrap_or("/"));
+            let answer = match target {
+                "/json" => Some(("200 OK", "Content-Type: application/json\r\nX-Test: yes\r\n", br#"{"hello":"world"}"#.to_vec())),
+                "/redirect" => Some(("302 Found", "Location: /json\r\n", Vec::new())),
+                "/echo" => Some(("200 OK", "", [format!("{method} {} ", header("x-echo")).as_bytes(), &body].concat())),
+                _ => None,
+            };
+            if let Some((status, headers, body)) = answer {
+                let _ = write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    .and_then(|_| stream.write_all(&body));
+                continue;
+            }
             let path = target.split('?').next().unwrap_or("").trim_start_matches('/');
             let path = match path.strip_prefix("slow/") {
                 Some(rest) => {
@@ -63,14 +98,34 @@ fn http_fixtures(dir: PathBuf) -> String {
     origin
 }
 
+fn ws_echo() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let Ok(mut ws) = tungstenite::accept(stream) else { return };
+                while let Ok(message) = ws.read() {
+                    if (message.is_text() || message.is_binary()) && ws.send(message).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
 /// (exit success, stderr), killed after 30s.
-fn run_script(bin: &str, meta: &Path, script: &Path, http: &str, icu: Option<&Path>) -> (bool, String) {
+fn run_script(bin: &str, meta: &Path, script: &Path, [http, ws]: [&str; 2], icu: Option<&Path>) -> (bool, String) {
     let mut command = Command::new(bin);
     if let Some(icu) = icu {
         command.env("NS_ICU_LIBRARY", icu);
     }
     let mut child = command
         .env("NS_TEST_HTTP", http)
+        .env("NS_TEST_WS", ws)
+        .env("NS_TEST_PLATFORM", if OHOS { "harmonyos" } else { "linux" })
         // `gc()` for tests of GC-driven behavior (V8 engines; the others skip those parts)
         .env("NS_V8_FLAGS", "--expose-gc")
         .arg("--metadata")
@@ -102,17 +157,23 @@ fn run_script(bin: &str, meta: &Path, script: &Path, http: &str, icu: Option<&Pa
 
 pub fn run_suite(bin: &str) {
     let repo = repo();
-    let meta = repo.join(format!("metadata-generator/tests/TestOutput/metadata-{}.bin", std::env::consts::ARCH));
+    let arch = std::env::consts::ARCH;
+    let meta = repo.join(if OHOS {
+        format!("target/metadata/{arch}/metadata.bin")
+    } else {
+        format!("metadata-generator/tests/TestOutput/metadata-{arch}.bin")
+    });
     if !meta.exists() {
         eprintln!("skipping: {} not found", meta.display());
         return;
     }
     let dir = repo.join("tests/conformance");
     let http = http_fixtures(dir.join("http-fixtures"));
+    let ws = ws_echo();
     let has_addon = build_addon(&repo).is_some();
     let icu = build_icu(&repo, bin);
     let mut scripts: Vec<(PathBuf, Option<String>)> = Vec::new();
-    for (sub, failing) in [("", false), ("fail", true)] {
+    for (sub, failing) in [("", false), (if OHOS { "ohos" } else { "linux" }, false), ("fail", true)] {
         for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -131,10 +192,10 @@ pub fn run_suite(bin: &str) {
         let handles: Vec<_> = scripts
             .iter()
             .map(|(script, expect)| {
-                let (meta, dir, http, icu) = (&meta, &dir, &http, icu.as_deref());
+                let (meta, dir, servers, icu) = (&meta, &dir, [http.as_str(), ws.as_str()], icu.as_deref());
                 s.spawn(move || {
                     let name = script.strip_prefix(dir).unwrap().display().to_string();
-                    let (ok, stderr) = run_script(bin, meta, script, http, icu);
+                    let (ok, stderr) = run_script(bin, meta, script, servers, icu);
                     match expect {
                         None if !ok => Some(format!("{name}: failed\n{stderr}")),
                         Some(e) if ok => Some(format!("{name}: expected a failure ({e})")),

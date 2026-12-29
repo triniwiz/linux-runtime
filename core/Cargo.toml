@@ -1,6 +1,6 @@
 [package]
 name = "nativescript-core"
-description = "Engine independent parts of the NativeScript Linux runtime: metadata, C layouts, calls, closures, GLib loop"
+description = "Engine independent parts of the NativeScript runtime for Linux and HarmonyOS: metadata, C layouts, calls, closures, main loop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,12 +13,20 @@ serde_json = "1"
 url = "2"
 memmap2.workspace = true
 ring = "0.17"
+ureq = { version = "2", optional = true }
+tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"], optional = true }
+
+# harmonyos/scripts/build-libffi.sh builds it
+[target.'cfg(target_env = "ohos")'.dependencies]
+libffi = { workspace = true, features = ["system"] }
 
 [[bin]]
 name = "ns-bundle"
 path = "src/bin/ns-bundle.rs"
 
 [features]
+# what runtimes with an engine of their own add: HTTP, WebSocket and the DevTools server
+net = ["dep:ureq", "dep:tungstenite"]
 # Builds icu/icudtl.dat (~10.8 MB) in as `icu::EMBEDDED`; see the engines' `embed-icu`.
 embed-icu = []
 

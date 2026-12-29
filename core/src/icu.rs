@@ -1,5 +1,5 @@
 //! ICU data for V8 (`Intl`, `localeCompare`, `toLocale*String`), shipped separately
-//! as `@nativescript/linux-icu`: a data-only `libnativescript_icu.so` that the CLI
+//! as `@nativescript/<platform>-icu`: a data-only `libnativescript_icu.so` that the CLI
 //! stages into the app's `lib/` like any plugin library.
 //!
 //! The library exports three data symbols (see `icu/icu.S`):
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub const LIBRARY: &str = "libnativescript_icu.so";
 
 /// The npm package that provides [`LIBRARY`].
-pub const PACKAGE: &str = "@nativescript/linux-icu";
+pub const PACKAGE: &str = crate::platform::ICU_PACKAGE;
 
 /// ICU common data mapped from [`LIBRARY`]; lives as long as the process.
 pub struct IcuData {
@@ -25,8 +25,7 @@ pub struct IcuData {
 }
 
 /// Where to look, in order: `$NS_ICU_LIBRARY` (only when `overrides`, as for
-/// `NS_METADATA`), then `lib/` next to the executable (staged apps), then next to
-/// the executable (cargo's target dir).
+/// `NS_METADATA`), then the app's libraries, then next to the executable (cargo's target dir).
 fn candidates(overrides: bool) -> Vec<PathBuf> {
     let mut list = Vec::new();
     if overrides {
@@ -34,10 +33,8 @@ fn candidates(overrides: bool) -> Vec<PathBuf> {
             list.push(PathBuf::from(p));
         }
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        list.push(dir.join("lib").join(LIBRARY));
-        list.push(dir.join(LIBRARY));
-    }
+    list.extend(crate::platform::library_dirs().iter().map(|d| d.join(LIBRARY)));
+    list.extend(std::env::current_exe().ok().map(|e| e.with_file_name(LIBRARY)));
     list
 }
 
@@ -45,6 +42,7 @@ fn candidates(overrides: bool) -> Vec<PathBuf> {
 pub fn find(overrides: bool) -> Result<Option<IcuData>, String> {
     match candidates(overrides).into_iter().find(|p| p.exists()) {
         Some(path) => load(&path).map(Some),
+        None if crate::platform::APP_NAMESPACE => Ok(load(Path::new(LIBRARY)).ok()),
         None => Ok(None),
     }
 }

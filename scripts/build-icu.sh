@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds libnativescript_icu.so, the content of @nativescript/linux-icu: ICU's common data
+# Builds libnativescript_icu.so, the content of @nativescript/linux-icu and part of HarmonyOS apps: ICU's common data
 # (icu/icudtl.dat, ICU 78 with current IANA time zones; see icu/README.md) in a data-only
 # shared library (icu/icu.S). The V8 runtimes load it from the
 # app's lib/ at startup; see core/src/icu.rs.

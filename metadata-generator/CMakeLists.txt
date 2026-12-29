@@ -38,8 +38,12 @@ find_library(ZLIB_STATIC NAMES libz.a)
 if (NOT ZLIB_STATIC)
     set(ZLIB_STATIC z)
 endif ()
-set(LLVM_LINK_LIBS -Wl,--start-group ${LLVM_STATIC_LIBS} -Wl,--end-group ${ZLIB_STATIC} m pthread dl)
-add_link_options(-static-libstdc++ -static-libgcc)
+if (APPLE)
+    set(LLVM_LINK_LIBS ${LLVM_STATIC_LIBS} z ncurses)
+else ()
+    set(LLVM_LINK_LIBS -Wl,--start-group ${LLVM_STATIC_LIBS} -Wl,--end-group ${ZLIB_STATIC} m pthread dl)
+    add_link_options(-static-libstdc++ -static-libgcc)
+endif ()
 
 set(CMAKE_BUILD_TYPE Release)
 
@@ -47,7 +51,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-rtti ${LLVM_PREPROCESSOR_FLAGS}")
 
 check_cxx_compiler_flag(-fuse-ld=lld HAS_LLD)
-if (HAS_LLD)
+if (HAS_LLD AND NOT APPLE)
     add_link_options(-fuse-ld=lld)
 endif()
 

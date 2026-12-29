@@ -2,13 +2,13 @@
 
 use crate::event_loop::{post, post_state, with_js, with_js_final};
 use crate::state::State;
+use nativescript_core::inspector;
+use nativescript_core::main_loop::MainLoop;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use v8::inspector::{
@@ -22,9 +22,6 @@ type Rv<'s> = v8::ReturnValue<'s, v8::Value>;
 const GROUP: i32 = 1;
 /// Id of the commands the runtime sends a session itself; their answers stay here.
 const OWN_COMMAND: i32 = i32::MIN;
-
-/// Frontend connections, numbered from 1 and never reused.
-static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Messages from the DevTools frontend, read by the JS thread.
 #[derive(Default)]
@@ -689,40 +686,8 @@ pub fn start(st: &Rc<State>, port: u16, title: &str) -> Result<(), String> {
         paused,
     });
 
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("inspector port {port}: {e}"))?;
-    // unguessable: web pages can open WebSockets to localhost
-    let r = nativescript_core::nsbundle::crypto::random::<16>();
-    let hex = nativescript_core::nsbundle::crypto::to_hex(&r);
-    let id = format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    );
-    eprintln!("Debugger listening on ws://127.0.0.1:{port}/{id}");
-    eprintln!(
-        "Open chrome://inspect or devtools://devtools/bundled/js_app.html?ws=127.0.0.1:{port}/{id}"
-    );
-    let context = st.main_context.context;
-    let title = title.to_owned();
-    let interrupt = Interrupt {
-        isolate: isolate.thread_safe_handle(),
-        state: Rc::as_ptr(st) as usize,
-    };
-    std::thread::Builder::new()
-        .name("inspector".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                serve(
-                    stream, port, &id, &title, context, &inbox, &outbox, &interrupt,
-                );
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let isolate = isolate.thread_safe_handle();
+    inspector::listen(port, title, Socket { main_loop: st.main_loop.clone(), inbox, outbox, isolate, state: Rc::as_ptr(st) as usize })
 }
 
 /// `--inspect-brk`: waits for a frontend's `Runtime.runIfWaitingForDebugger` (or 3 s after it
@@ -1238,30 +1203,6 @@ mod cbor {
     }
 }
 
-fn http(stream: &mut TcpStream, status: &str, body: &str) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-}
-
-/// `Host` names a loopback address (DNS rebinding sends the attacker's name).
-fn loopback_host(request: &str) -> bool {
-    let Some(host) = request
-        .lines()
-        .find_map(|l| l.strip_prefix("host:"))
-        .map(str::trim)
-    else {
-        return true;
-    };
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
-    };
-    matches!(name, "localhost" | "127.0.0.1" | "::1")
-}
-
 /// Dispatches queued V8-domain messages (with the `Debugger.pause`) inside running JS;
 /// the other domains' wait for the event loop.
 unsafe extern "C" fn pause_now(_: v8::UnsafeRawIsolatePtr, data: *mut std::ffi::c_void) {
@@ -1281,124 +1222,36 @@ unsafe extern "C" fn pause_now(_: v8::UnsafeRawIsolatePtr, data: *mut std::ffi::
     }
 }
 
-/// Wakes the JS thread for `Debugger.pause`.
-struct Interrupt {
+struct Socket {
+    main_loop: MainLoop,
+    inbox: Arc<Inbox>,
+    outbox: Arc<Mutex<Option<Sender<String>>>>,
     isolate: v8::IsolateHandle,
     /// `State`, alive as long as the isolate (`request_interrupt` fails after disposal)
     state: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serve(
-    mut stream: TcpStream,
-    port: u16,
-    id: &str,
-    title: &str,
-    context: usize,
-    inbox: &Arc<Inbox>,
-    outbox: &Arc<Mutex<Option<Sender<String>>>>,
-    interrupt: &Interrupt,
-) {
-    let state = interrupt.state;
-    let interrupt = &interrupt.isolate;
-    let mut head = [0u8; 2048];
-    // the whole request head (clients may send it in pieces)
-    let mut n = 0;
-    for _ in 0..200 {
-        n = stream.peek(&mut head).unwrap_or(0);
-        if n == 0 || n == head.len() || head[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+impl inspector::Frontend for Socket {
+    fn connected(&self, connection: u64, outbox: Sender<String>) {
+        *self.outbox.lock().unwrap() = Some(outbox);
+        self.inbox.connected.store(true, Ordering::SeqCst);
+        post_state(&self.main_loop, Box::new(move |st| connect(st, connection)));
+    }
+
+    fn received(&self, connection: u64, message: String) {
+        if method_of(&message) == Some("Debugger.pause") {
+            // JS may be busy and never return to the loop that drains the inbox
+            self.isolate.request_interrupt(pause_now, self.state as *mut std::ffi::c_void);
         }
-        std::thread::sleep(Duration::from_millis(5));
+        self.inbox.queue.lock().unwrap().push_back((connection, message));
+        self.inbox.ready.notify_all();
+        post(&self.main_loop, false, Box::new(|_, st| pump(st)));
     }
-    let request = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
-    let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
-    if !loopback_host(&request) {
-        let _ = stream.read(&mut vec![0; n]);
-        return http(&mut stream, "403 Forbidden", "{}");
+
+    fn disconnected(&self, connection: u64) {
+        *self.outbox.lock().unwrap() = None;
+        self.inbox.connected.store(false, Ordering::SeqCst);
+        self.inbox.ready.notify_all();
+        post_state(&self.main_loop, Box::new(move |st| disconnect(st, connection)));
     }
-    if !request.contains("upgrade: websocket") {
-        let mut buf = vec![0; n];
-        let _ = stream.read(&mut buf);
-        let target = format!("127.0.0.1:{port}/{id}");
-        match path.trim_end_matches('/') {
-            "/json" | "/json/list" => {
-                let body = serde_json::json!([{
-                    "description": "NativeScript Linux runtime",
-                    "devtoolsFrontendUrl": format!("devtools://devtools/bundled/js_app.html?experiments=true&v8only=true&ws={target}"),
-                    "id": id,
-                    "title": title,
-                    "type": "node",
-                    "url": "file://",
-                    "webSocketDebuggerUrl": format!("ws://{target}"),
-                }]);
-                http(&mut stream, "200 OK", &body.to_string());
-            }
-            "/json/version" => http(
-                &mut stream,
-                "200 OK",
-                r#"{"Browser":"NativeScript-Linux/0.1","Protocol-Version":"1.3"}"#,
-            ),
-            _ => http(&mut stream, "404 Not Found", "{}"),
-        }
-        return;
-    }
-    // the request was lowercased; the id is lowercase hex
-    if path != format!("/{id}") {
-        let _ = stream.read(&mut vec![0; n]);
-        return http(&mut stream, "404 Not Found", "{}");
-    }
-    if inbox.connected.swap(true, Ordering::SeqCst) {
-        return; // one frontend at a time
-    }
-    let Ok(mut ws) = tungstenite::accept(stream.try_clone().unwrap()) else {
-        inbox.connected.store(false, Ordering::SeqCst);
-        return;
-    };
-    let connection = CONNECTIONS.fetch_add(1, Ordering::SeqCst) + 1;
-    let (tx, rx) = channel::<String>();
-    *outbox.lock().unwrap() = Some(tx);
-    // create the session on the JS thread
-    post_state(context, Box::new(move |st| connect(st, connection)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(10)));
-    loop {
-        loop {
-            match rx.try_recv() {
-                Ok(m) => {
-                    if ws.send(tungstenite::Message::text(m)).is_err() {
-                        break;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => break,
-            }
-        }
-        match ws.read() {
-            Ok(tungstenite::Message::Text(t)) => {
-                if method_of(&t) == Some("Debugger.pause") {
-                    // JS may be busy and never return to the loop that drains the inbox
-                    interrupt.request_interrupt(pause_now, state as *mut std::ffi::c_void);
-                }
-                inbox
-                    .queue
-                    .lock()
-                    .unwrap()
-                    .push_back((connection, t.to_string()));
-                inbox.ready.notify_all();
-                post(context, false, Box::new(|_, st| pump(st)));
-            }
-            Ok(tungstenite::Message::Close(_)) => break,
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => break,
-        }
-    }
-    *outbox.lock().unwrap() = None;
-    inbox.connected.store(false, Ordering::SeqCst);
-    inbox.ready.notify_all();
-    post_state(context, Box::new(move |st| disconnect(st, connection)));
 }

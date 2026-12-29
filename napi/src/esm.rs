@@ -13,16 +13,14 @@
 
 use crate::js::*;
 use crate::modules::{load_addon, require_cjs, Load, Pump, CJS_IMPORT};
-use crate::state::{current, state, State};
+use crate::state::{state, State};
 use crate::sys::*;
+use nativescript_core::net::{fetch_text, set_dev_boot_complete};
 use nativescript_core::resolve::{
-    app_url_to_path, check_remote, configure_loader, dir_of, file_url_to_path, format_of, is_url,
+    app_url_to_path, configure_loader, dir_of, file_url_to_path, format_of, is_url,
     is_volatile, path_to_file_url, read_source, require_dir, resolve, Format, Kind,
 };
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
-use nativescript_core::glib::{g_main_context_iteration, g_main_context_wakeup, gpointer};
-use std::sync::mpsc::{channel, TryRecvError};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
@@ -174,7 +172,7 @@ fn load(st: &State, key: &str) -> Load<napi_value> {
     let kind = match format_of(path) {
         Format::Esm => {
             let source = if is_url(path) {
-                fetch(key)?
+                fetch_text(Some(&st.main_loop), key)?
             } else {
                 read_source(path)?
             };
@@ -212,56 +210,6 @@ fn load(st: &State, key: &str) -> Load<napi_value> {
     };
     js.set(out, "kind", js.string(kind));
     Ok(out)
-}
-
-static DEV_BOOT_COMPLETE: AtomicBool = AtomicBool::new(false);
-
-thread_local! {
-    static PUMPING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Until dev boot completes, fetches off-thread and keeps the loop running meanwhile.
-fn fetch(url: &str) -> Result<String, String> {
-    let st = current().filter(|_| !DEV_BOOT_COMPLETE.load(Ordering::Relaxed) && !PUMPING.get());
-    let Some(st) = st else {
-        return get(url);
-    };
-    let context = st.main_context.context;
-    let (tx, rx) = channel();
-    let owned = url.to_owned();
-    std::thread::spawn(move || {
-        let _ = tx.send(get(&owned));
-        unsafe { g_main_context_wakeup(context as gpointer) };
-    });
-    PUMPING.set(true);
-    let result = loop {
-        match rx.try_recv() {
-            Ok(r) => break r,
-            Err(TryRecvError::Empty) => unsafe {
-                g_main_context_iteration(context as gpointer, 1);
-            },
-            Err(TryRecvError::Disconnected) => break Err(format!("{url}: fetch failed")),
-        }
-    };
-    PUMPING.set(false);
-    result
-}
-
-/// Body of an HTTP module (dev servers, or remote modules a release app allows).
-fn get(url: &str) -> Result<String, String> {
-    use std::sync::OnceLock;
-    use std::time::Duration;
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(30))
-            .timeout_read(Duration::from_secs(120))
-            .build()
-    });
-    let response = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    // an https module may redirect to http
-    check_remote(response.get_url())?;
-    response.into_string().map_err(|e| format!("{url}: {e}"))
 }
 
 /// Resolves `spec` from the module `referrer` (a key), or the working directory.
@@ -334,7 +282,7 @@ unsafe extern "C" fn native_is_volatile(env: napi_env, info: napi_callback_info)
 unsafe extern "C" fn native_set_boot_complete(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
     let (a, ..) = cb_args::<1>(env, info);
-    DEV_BOOT_COMPLETE.store(js.bool_of(a[0]), Ordering::Relaxed);
+    set_dev_boot_complete(js.bool_of(a[0]));
     null_mut()
 }
 
@@ -471,10 +419,9 @@ pub fn require(st: &State, path: &Path, pump: Option<Pump>) -> Load<napi_value> 
         unsafe { js_execute_pending_jobs(js.0) };
     }
     if let (Some(pump), "pending") = (pump, state_of(record).as_str()) {
-        use nativescript_core::glib::{g_main_context_iteration, gpointer};
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(pump.deadline_seconds);
         while state_of(record) == "pending" && std::time::Instant::now() < deadline {
-            if unsafe { g_main_context_iteration(st.main_context.context as gpointer, 0) } == 0 {
+            if !st.main_loop.iterate(false) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             unsafe { js_execute_pending_jobs(js.0) };
@@ -576,7 +523,7 @@ pub fn rewrite_dynamic_imports(source: &str) -> Option<String> {
 const RUNNER_JS: &str = r#"(function (natives) {
   'use strict';
   var load = natives.load, resolve = natives.resolve, fileUrl = natives.fileUrl, report = natives.report;
-  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key.slice(0, 5) === 'node:'; }
+  function isBuiltin(key) { return key.slice(0, 3) === 'ns:' || key.slice(0, 5) === 'node:' || key[0] === '@'; }
   // key -> { key, exports, promise, state, error, stack }; `stack` is the static
   // import chain a module was first reached through, which is how a cycle shows
   var registry = new Map();
@@ -648,7 +595,7 @@ const RUNNER_JS: &str = r#"(function (natives) {
     if (isBuiltin(key)) {
       var builtin = natives.builtin(key);
       if (builtin === undefined) throw new Error('No such built-in module: ' + key);
-      loaded = { kind: 'cjs', value: builtin };
+      loaded = { kind: 'cjs', value: builtin, builtin: true };
     } else if (preloaded.has(key)) {
       loaded = preloaded.get(key);
       preloaded.delete(key);
@@ -660,7 +607,8 @@ const RUNNER_JS: &str = r#"(function (natives) {
     var exports = record.exports;
     if (loaded.kind !== 'esm') {
       var value = loaded.value;
-      defineExport(exports, 'default', function () { return value; });
+      var hasDefault = loaded.builtin && Object.keys(value).includes('default');
+      defineExport(exports, 'default', function () { return hasDefault ? value.default : value; });
       if (loaded.kind === 'cjs' && value !== null && (typeof value === 'object' || typeof value === 'function')) {
         Object.keys(value).forEach(function (name) {
           if (name !== 'default') defineExport(exports, name, function () { return value[name]; });

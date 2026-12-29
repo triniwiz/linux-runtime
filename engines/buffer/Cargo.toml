@@ -5,5 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# links only with an engine
+[lib]
+test = false
+doctest = false
+
 [dependencies]
 nativescript-napi = { path = "../../napi" }

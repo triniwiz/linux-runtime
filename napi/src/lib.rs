@@ -1,11 +1,10 @@
-//! NativeScript Linux runtime written against Node-API, for any engine that
+//! NativeScript runtime written against Node-API, for any engine that
 //! provides napi_* plus the jsr host functions (js_create_runtime, ...), or as
 //! an addon inside an existing Node-API host (`engine` off).
 
 #[cfg(not(feature = "engine"))]
-pub mod addon;
-#[cfg(not(feature = "engine"))]
-pub mod embed;
+pub use platform::{addon, embed};
+
 mod app_bundle;
 #[cfg(feature = "engine")]
 pub mod cli;
@@ -16,7 +15,6 @@ pub mod esm;
 pub mod event_loop;
 pub mod ffi;
 pub mod globals;
-pub mod gobject;
 pub mod interop;
 pub mod js;
 pub mod marshal;
@@ -25,9 +23,16 @@ pub mod natives;
 pub mod state;
 pub mod structs;
 pub mod subtle;
+pub mod platform;
 pub mod sys;
 #[cfg(feature = "engine")]
+pub mod inspector;
+#[cfg(feature = "engine")]
 mod text;
+#[cfg(feature = "engine")]
+mod net;
+#[cfg(feature = "engine")]
+mod workers;
 
 pub use nativescript_metadata::{MetaFile, MetaSet};
 
@@ -40,6 +45,9 @@ pub fn run_script(js: Js, source: &str, name: &str) -> JsResult<napi_value> {
     let mut result = null_mut();
     #[cfg(feature = "engine")]
     {
+        if let Some(inspector) = &*state::state(js.0).host.inspector.borrow() {
+            inspector.script(name, source);
+        }
         let file = std::ffi::CString::new(name).unwrap_or_default();
         js::ok(unsafe { js_execute_script(js.0, js.string(source), file.as_ptr(), &mut result) })?;
     }
@@ -55,23 +63,22 @@ pub fn run_script(js: Js, source: &str, name: &str) -> JsResult<napi_value> {
 mod engine_runtime {
 use super::*;
 use js::Thrown;
-use state::State;
+use state::{Host, State};
 use std::path::Path;
 use std::sync::Arc;
+use workers::Parent;
 
-const PRELUDES: [(&str, &str); 5] = [
+const PRELUDES: [(&str, &str); 6] = [
     ("nativescript:tslib", include_str!("../../core/js/tslib.js")),
-    (
-        "nativescript:prelude",
-        include_str!("../../core/js/prelude.js"),
-    ),
+    ("nativescript:prelude", include_str!("../../core/js/prelude.js")),
     ("nativescript:web", include_str!("../../core/js/web.js")),
-    (
-        "nativescript:gobject",
-        include_str!("../../core/js/gobject.js"),
-    ),
-    ("nativescript:builtins", include_str!("../../core/js/builtins.js")),
+    ("nativescript:net", include_str!("../../core/js/net.js")),
+    ("nativescript:clone", include_str!("../../core/js/clone.js")),
+    ("nativescript:workers", include_str!("../../core/js/workers.js")),
 ];
+
+/// Runs after the platform's.
+const BUILTINS: (&str, &str) = ("nativescript:builtins", include_str!("../../core/js/builtins.js"));
 
 /// Engine features some shims lack.
 const POLYFILLS: &str = r#"
@@ -92,6 +99,14 @@ pub struct Runtime {
 impl Runtime {
     /// `engine` names the engine in `process.versions`.
     pub fn new(metadata: Arc<MetaSet>, engine: &str) -> Result<Self, String> {
+        Self::build(metadata, engine, None)
+    }
+
+    pub(crate) fn new_worker(metadata: Arc<MetaSet>, engine: &str, parent: Parent) -> Result<Self, String> {
+        Self::build(metadata, engine, Some(parent))
+    }
+
+    fn build(metadata: Arc<MetaSet>, engine: &str, parent: Option<Parent>) -> Result<Self, String> {
         let mut runtime = null_mut();
         let mut env = null_mut();
         unsafe {
@@ -99,7 +114,8 @@ impl Runtime {
                 return Err("failed to create the JS engine".into());
             }
         }
-        let state = Box::new(State::new(metadata, env));
+        let mut state = Box::new(State::new(metadata, env));
+        state.host = Host::new(engine, parent);
         state::set_current(&*state);
         let mut scope = null_mut();
         unsafe { napi_open_handle_scope(env, &mut scope) };
@@ -111,7 +127,7 @@ impl Runtime {
         };
         rt.install(engine)
             .map_err(|_| rt.take_error("failed to initialize the runtime"))?;
-        event_loop::install_livesync_signal();
+        platform::started(&rt.state);
         Ok(rt)
     }
 
@@ -132,7 +148,9 @@ impl Runtime {
         text::install(js);
         let argv: Vec<String> = std::env::args().collect();
         let natives = natives::create(js, &argv, engine);
-        for (name, code) in PRELUDES {
+        net::install(js, natives);
+        workers::install(st, natives);
+        for &(name, code) in PRELUDES.iter().chain(platform::SCRIPTS).chain([&BUILTINS]) {
             let init = run_script(js, code, name)?;
             js.call(init, js.undefined(), &[natives])?;
         }
@@ -143,9 +161,11 @@ impl Runtime {
     fn take_error(&self, fallback: &str) -> String {
         let js = self.state.js();
         match js.take_exception() {
+            Some(_) if self.state.terminated() => fallback.to_owned(),
             Some(e) => {
                 let text = js.describe(e);
                 eprintln!("Uncaught {text}");
+                *self.state.host.last_error.borrow_mut() = Some(text.clone());
                 self.state.uncaught.set(self.state.uncaught.get() + 1);
                 text
             }
@@ -157,8 +177,21 @@ impl Runtime {
         self.env
     }
 
+    pub(crate) fn engine(&self) -> napi_runtime {
+        self.runtime
+    }
+
+    pub(crate) fn state(&self) -> &State {
+        &self.state
+    }
+
     pub fn metadata(&self) -> &MetaSet {
         &self.state.meta
+    }
+
+    /// The thread's main loop, for a host that drives it.
+    pub fn main_loop(&self) -> nativescript_core::main_loop::MainLoop {
+        self.state.main_loop.clone()
     }
 
     /// Node style `process.argv`.
@@ -231,6 +264,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// Serves the engine's debugger to DevTools on `port` of localhost. `wait` pauses the first
+    /// script once DevTools connected.
+    pub fn start_inspector(&self, port: u16, wait: bool, title: &str) -> Result<(), String> {
+        inspector::start(&self.state, self.runtime, port, wait, title)
+    }
+
+    /// Tells the app its files changed.
+    pub fn livesync(&self) {
+        event_loop::livesync(&self.state);
+    }
+
     pub fn uncaught(&self) -> u32 {
         self.state.uncaught.get()
     }
@@ -238,6 +282,7 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        workers::shutdown(&self.state);
         // Node runs cleanup hooks in reverse order
         let hooks = std::mem::take(&mut *self.state.cleanup_hooks.borrow_mut());
         for (hook, arg) in hooks.into_iter().rev() {
@@ -246,7 +291,8 @@ impl Drop for Runtime {
         // refs must go before the env
         self.state.timers.borrow_mut().clear();
         unsafe {
-            crate::gobject::shutdown(&self.state);
+            platform::shutdown(&self.state);
+            inspector::shutdown(&self.state);
             napi_close_handle_scope(self.env, self.scope);
             self.state.closing.set(true);
             js_free_napi_env(self.env);

@@ -1,6 +1,6 @@
 const { eq } = require('./harness');
 
-eq([process.platform, typeof process.pid, Array.isArray(process.argv)], ['linux', 'number', true], 'process');
+eq([process.platform, typeof process.pid, Array.isArray(process.argv)], [process.env.NS_TEST_PLATFORM, 'number', true], 'process');
 process.env.NS_TEST_VAR = 'value';
 eq([process.env.NS_TEST_VAR, 'NS_TEST_VAR' in process.env, typeof getenv('NS_TEST_VAR')], ['value', true, 'object'], 'env visible to C');
 delete process.env.NS_TEST_VAR;

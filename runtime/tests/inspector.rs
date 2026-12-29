@@ -1,7 +1,8 @@
 use nativescript_runtime::{MetaFile, Runtime};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+
+mod common;
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -28,10 +29,7 @@ fn ws_url(port: u16) -> String {
 
 #[test]
 fn devtools_protocol() {
-    let meta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let meta = common::metadata();
     if !meta.exists() {
         return;
     }
@@ -79,10 +77,7 @@ fn devtools_protocol() {
 
 #[test]
 fn breakpoints_pause_and_resume() {
-    let meta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let meta = common::metadata();
     if !meta.exists() {
         return;
     }
@@ -143,10 +138,7 @@ fn breakpoints_pause_and_resume() {
 }
 
 fn runtime() -> Option<Runtime> {
-    let meta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../metadata-generator/tests/TestOutput/metadata-{}.bin",
-        std::env::consts::ARCH
-    ));
+    let meta = common::metadata();
     meta.exists()
         .then(|| Runtime::new(MetaFile::open(meta).unwrap()).unwrap())
 }

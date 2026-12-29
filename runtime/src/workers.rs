@@ -1,7 +1,8 @@
-//! Web Workers: one thread, isolate and GLib context per worker.
+//! Web Workers: one thread, isolate and main loop per worker.
 
 use crate::event_loop::{begin_pending, post, post_state};
 use crate::state::{state, State};
+use nativescript_core::main_loop::MainLoop;
 use crate::{throw_error, MetaSet, Runtime};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +15,8 @@ type Rv<'s> = v8::ReturnValue<'s, v8::Value>;
 /// Shared between a Worker object and its thread.
 #[derive(Default)]
 pub struct Link {
-    /// worker's GMainContext once it's running, messages queue until then
-    context: Mutex<Option<usize>>,
+    /// set once the worker runs, messages queue until then
+    main_loop: Mutex<Option<MainLoop>>,
     pending: Mutex<Vec<Vec<u8>>>,
     isolate: Mutex<Option<v8::IsolateHandle>>,
     terminated: AtomicBool,
@@ -23,7 +24,7 @@ pub struct Link {
 
 /// Worker side: where to post messages for the parent.
 pub struct Parent {
-    pub context: usize,
+    pub main_loop: MainLoop,
     pub id: u32,
 }
 
@@ -81,9 +82,9 @@ fn dispatch<'s>(
 }
 
 /// Delivers serialized `data` as a 'message' event to `id` (0 = the worker's global).
-fn deliver(context: usize, id: u32, data: Vec<u8>) {
+fn deliver(main_loop: &MainLoop, id: u32, data: Vec<u8>) {
     post(
-        context,
+        main_loop,
         false,
         Box::new(move |scope, st| match deserialize(scope, &data) {
             Some(v) => dispatch(scope, st, id, "message", v),
@@ -106,14 +107,14 @@ fn run_worker(
     begin_pending(&st); // released by close() / terminate()
     *link.isolate.lock().unwrap() = Some(rt.isolate.thread_safe_handle());
     {
-        let mut context = link.context.lock().unwrap();
-        *context = Some(st.main_context.context);
+        let mut main_loop = link.main_loop.lock().unwrap();
+        *main_loop = Some(st.main_loop.clone());
         for data in link.pending.lock().unwrap().drain(..) {
-            deliver(st.main_context.context, 0, data);
+            deliver(&st.main_loop, 0, data);
         }
     }
     let result = rt.run_file(&path).and_then(|_| rt.run_event_loop());
-    *link.context.lock().unwrap() = None;
+    *link.main_loop.lock().unwrap() = None;
     link.isolate.lock().unwrap().take();
     result
 }
@@ -135,16 +136,17 @@ fn spawn<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>) {
     st.workers.borrow_mut().insert(id, link.clone());
     begin_pending(&st); // released by the exit event
     let meta = st.meta.clone();
-    let context = st.main_context.context;
+    let main_loop = st.main_loop.clone();
     std::thread::Builder::new()
         .name(format!("worker-{id}"))
         .spawn(move || {
-            let error = run_worker(meta, path, Parent { context, id }, link.clone())
+            let parent = Parent { main_loop: main_loop.clone(), id };
+            let error = run_worker(meta, path, parent, link.clone())
                 .err()
                 // terminate() is not an error
                 .filter(|_| !link.terminated.load(Ordering::SeqCst));
             post(
-                context,
+                &main_loop,
                 true,
                 Box::new(move |scope, st| {
                     st.workers.borrow_mut().remove(&id);
@@ -170,16 +172,16 @@ fn post_message<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s
     };
     if id == 0 {
         if let Some(parent) = st.parent.borrow().as_ref() {
-            deliver(parent.context, parent.id, data);
+            deliver(&parent.main_loop, parent.id, data);
         }
         return;
     }
     let link = st.workers.borrow().get(&id).cloned();
     let Some(link) = link else { return };
     // hold the lock so the worker can't start draining in between
-    let context = link.context.lock().unwrap();
-    match *context {
-        Some(context) => deliver(context, 0, data),
+    let main_loop = link.main_loop.lock().unwrap();
+    match &*main_loop {
+        Some(main_loop) => deliver(main_loop, 0, data),
         None => link.pending.lock().unwrap().push(data),
     }
 }
@@ -192,13 +194,13 @@ fn stop_worker(link: &Link) {
     if let Some(isolate) = link.isolate.lock().unwrap().as_ref() {
         isolate.terminate_execution();
     }
-    if let Some(context) = *link.context.lock().unwrap() {
+    if let Some(main_loop) = &*link.main_loop.lock().unwrap() {
         post_state(
-            context,
+            main_loop,
             Box::new(|st| {
                 st.loop_refs.set(0);
                 st.timers.borrow_mut().clear();
-                crate::frames::cancel(st);
+                crate::platform::frames::cancel(st);
             }),
         );
     }
@@ -218,7 +220,7 @@ fn close<'s>(scope: &mut v8::PinScope<'s, '_>, _args: Args<'s>, _rv: Rv<'s>) {
     let st = state(scope);
     st.loop_refs.set(0);
     st.timers.borrow_mut().clear();
-    crate::frames::cancel(&st);
+    crate::platform::frames::cancel(&st);
 }
 
 fn set_dispatch<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {

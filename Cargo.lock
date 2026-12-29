@@ -710,6 +710,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsvm-standin"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "nativescript-napi",
+ "nativescript-v8",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -809,6 +818,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nativescript"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nativescript-core",
+ "nativescript-hermes",
+ "nativescript-jsvm",
+ "nativescript-metadata",
+ "nativescript-napi",
+ "nativescript-napi-buffer",
+ "nativescript-quickjs",
+ "nativescript-runtime",
+ "nativescript-v8",
+ "serde_json",
+]
+
+[[package]]
 name = "nativescript-cli"
 version = "0.1.0"
 dependencies = [
@@ -816,6 +842,7 @@ dependencies = [
  "nativescript-core",
  "nativescript-metadata",
  "nativescript-runtime",
+ "tungstenite",
 ]
 
 [[package]]
@@ -829,6 +856,8 @@ dependencies = [
  "pkg-config",
  "ring",
  "serde_json",
+ "tungstenite",
+ "ureq",
  "url",
 ]
 
@@ -838,6 +867,8 @@ version = "0.1.0"
 dependencies = [
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
@@ -847,6 +878,17 @@ dependencies = [
  "cc",
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "tungstenite",
+]
+
+[[package]]
+name = "nativescript-jsvm"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "nativescript-napi",
+ "nativescript-napi-buffer",
+ "tungstenite",
 ]
 
 [[package]]
@@ -867,7 +909,6 @@ dependencies = [
  "oxc",
  "oxc_transformer_plugins",
  "serde_json",
- "ureq",
  "url",
 ]
 
@@ -884,6 +925,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "nativescript-napi",
+ "tungstenite",
 ]
 
 [[package]]
@@ -896,7 +938,6 @@ dependencies = [
  "nativescript-metadata",
  "serde_json",
  "tungstenite",
- "ureq",
  "url",
  "v8",
 ]
@@ -909,6 +950,7 @@ dependencies = [
  "nativescript-core",
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "tungstenite",
  "v8",
 ]
 

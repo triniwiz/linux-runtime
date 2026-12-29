@@ -11,22 +11,26 @@ pub fn main(engine: &str) -> ExitCode {
     main_with_flags(engine, |_| {})
 }
 
-/// [`main`] for engines taking V8 flags (`linux.v8Flags`), applied before the runtime starts.
+/// [`main`] for engines taking V8 flags (`v8Flags` in the app's package.json), applied before the runtime starts.
 pub fn main_with_flags(engine: &str, set_flags: fn(&str)) -> ExitCode {
     #[cfg(feature = "compat")]
     crate::compat::keep();
     let bin = format!("ns-linux-{engine}");
     let usage = || {
-        eprintln!("usage: {bin} [--metadata <metadata.bin[:more.bin...]>] <script.js> | -e <code>");
+        eprintln!("usage: {bin} [--metadata <metadata.bin[:more.bin...]>] [--inspect[-brk][=port]] <script.js> | -e <code>");
         ExitCode::from(2)
     };
     // release builds (envOverrides fuse off): every argument belongs to the app
     let overrides = fuses::get().is_on(Fuse::EnvOverrides);
     let mut args = std::env::args().skip(1);
-    let (mut metadata, mut script, mut eval, mut rest) = (None, None, None, Vec::new());
+    let (mut metadata, mut script, mut eval, mut inspect, mut rest) = (None, None, None, None, Vec::new());
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if !overrides || script.is_some() || eval.is_some() => rest.push(arg),
+            a if a.starts_with("--inspect") => {
+                let port = a.split_once('=').and_then(|(_, p)| p.parse().ok()).unwrap_or(9229);
+                inspect = Some((port, a.starts_with("--inspect-brk")));
+            }
             "--metadata" => metadata = args.next().map(OsString::from),
             "-e" | "--eval" => eval = args.next(),
             "-h" | "--help" => return usage(),
@@ -50,6 +54,10 @@ pub fn main_with_flags(engine: &str, set_flags: fn(&str)) -> ExitCode {
     }
     if script.is_none() && eval.is_none() {
         return usage();
+    }
+    if inspect.is_some() && !fuses::get().is_on(Fuse::Inspector) {
+        eprintln!("{bin}: the inspector is disabled in this build");
+        inspect = None;
     }
     set_flags(&nativescript_core::config::v8_flags(script.as_deref()));
     let Some(metadata) = nativescript_core::bundle::find_metadata(metadata, overrides) else {
@@ -85,6 +93,13 @@ pub fn main_with_flags(engine: &str, set_flags: fn(&str)) -> ExitCode {
     }
     argv.extend(rest);
     runtime.set_argv(&argv);
+    if let Some((port, wait)) = inspect {
+        let title = script.as_ref().map_or("[eval]".into(), |s| s.display().to_string());
+        if let Err(e) = runtime.start_inspector(port, wait, &title) {
+            eprintln!("{bin}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     let result = match (eval, script) {
         (Some(code), _) => runtime.run_script(&code, "[eval]"),
         (None, Some(path)) => runtime.run_file(path),

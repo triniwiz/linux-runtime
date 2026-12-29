@@ -66,5 +66,8 @@
     define('addEventListener', (...a) => selfTarget.addEventListener(...a));
     define('removeEventListener', (...a) => selfTarget.removeEventListener(...a));
     define('dispatchEvent', (e) => selfTarget.dispatchEvent(e));
+    // modules can only assign to globals that exist
+    define('onmessage', null);
+    define('onmessageerror', null);
   }
 });

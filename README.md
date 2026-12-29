@@ -5,6 +5,9 @@ from JavaScript: a clang-based metadata generator turns their headers into binar
 TypeScript typings, and the runtime resolves JavaScript globals from that metadata and calls into C.
 The same interop is available in Node.js and Electron as the `@nativescript/linux-napi` addon.
 
+HarmonyOS apps run on the same runtime, with a bridge to ArkTS: see [`harmonyos/`](harmonyos).
+Everything below is about Linux.
+
 ```js
 gtk_init();
 const label = gtk_label_new('Hello from JavaScript'); // GtkWidget* as an interop.Pointer
@@ -28,7 +31,8 @@ qsort(nums, nums.length, 4, (a, b) => int(a) - int(b)); // JS function as a C ca
 | [`icu/`](icu) | `@nativescript/linux-icu`: ICU's data for `Intl` in the V8 runtimes, built by `scripts/build-icu.sh` ([icu/README.md](icu/README.md)) |
 | [`linux-napi/`](linux-napi) | `@nativescript/linux-napi`: the C interop as a Node.js addon, with GTK 4 and GTK 3 metadata ([linux-napi/README.md](linux-napi/README.md)) |
 | [`npm/`](npm) | Package template, README and typings for the runtime npm packages |
-| [`tests/conformance/`](tests/conformance) | Scripts every runtime has to pass |
+| [`harmonyos/`](harmonyos) | The runtime as a HarmonyOS native module, its app template, scripts and tests |
+| [`tests/conformance/`](tests/conformance) | Scripts every runtime has to pass; `linux/` and `ohos/` have those for one system |
 | [`examples/`](examples) | Small scripts, a GTK demo and benchmarks |
 
 ## Build Prerequisites
@@ -136,8 +140,8 @@ Pointers.
 
 ## GObject Subclasses
 
-A JS class extending a GObject's struct registers a GType: [core/js/gobject.js](core/js/gobject.js)
-describes the class once, and the runtime runs it natively ([core/src/gobject.rs](core/src/gobject.rs) and each engine's
+A JS class extending a GObject's struct registers a GType: [core/js/linux/gobject.js](core/js/linux/gobject.js)
+describes the class once, and the runtime runs it natively ([core/src/platform/linux/gobject.rs](core/src/platform/linux/gobject.rs) and each engine's
 `gobject.rs`).
 Methods override the vfuncs and interface methods of the same name (or its snake_case form), and
 `super.method()` calls the parent's implementation, also when the class has a method of the same

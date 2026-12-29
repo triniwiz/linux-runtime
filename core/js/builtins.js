@@ -10,7 +10,7 @@
   register('ns:util', util);
   register('node:util', freeze({ ...util }));
 
-  // ns:runtime keys; neither changes Linux behavior yet
+  // ns:runtime keys; neither changes anything yet
   const config = new Map([
     ['releasedObjectPolicy', 'report'],
     ['debug', (g.process && g.process.env && g.process.env.NS_DEBUG) || ''],
@@ -252,7 +252,7 @@
           fail("createPumpingRequire: 'onTimeout' must be 'throw' or 'return-pending'");
         }
       }
-      // the loop it pumps is GLib's, which native transports already run on
+      // the main loop always runs while waiting: native transports are on it
       if (options.pumpRunLoop !== undefined && typeof options.pumpRunLoop !== 'boolean') {
         fail("createPumpingRequire: 'pumpRunLoop' must be a boolean");
       }
@@ -293,7 +293,7 @@
   // ns:native (rfcs#58): a namespace is a metadata module (`ns:native/linux/Gtk`), exporting the
   // globals that module declares.
   const NATIVE_PREFIX = 'ns:native/';
-  const PLATFORM = 'linux';
+  const PLATFORM = natives.platform;
   const views = new Map();
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 

@@ -1,6 +1,7 @@
 //! Global object: lazy metadata resolution, console and the JS prelude.
 
 use crate::interop::{self, keys};
+use crate::platform;
 use crate::state::{state, State};
 use crate::{ffi, marshal, throw_error};
 use nativescript_metadata::{Meta, MetaKind};
@@ -96,38 +97,6 @@ pub fn install_interceptor(template: &v8::Local<v8::ObjectTemplate>) {
     );
 }
 
-/// The C function `name` as a method: `this` is its first argument (`None`: no such
-/// function or symbol). `boolean`: its int result is a gboolean.
-pub fn method_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    st: &State,
-    name: &str,
-    boolean: bool,
-) -> Result<Option<v8::Local<'s, v8::Function>>, String> {
-    let Some(meta) = st.meta.find(name).filter(|m| m.kind() == MetaKind::Function) else {
-        return Ok(None);
-    };
-    let id = st.meta.id(&meta);
-    let function = if boolean { ffi::boolean_function_for(st, id) } else { ffi::function_for(st, id) };
-    let Ok(function) = function else {
-        return Ok(None);
-    };
-    let data = v8::External::new(scope, std::rc::Rc::as_ptr(&function) as *mut std::ffi::c_void);
-    let entry = crate::thunks::entry(ffi::c_method_callback as *const std::ffi::c_void, function.address);
-    // SAFETY: the thunk jumps to c_method_callback, same signature
-    let callback: v8::FunctionCallback = unsafe { std::mem::transmute(entry) };
-    let builder = v8::FunctionTemplate::builder_raw(callback).data(data.into());
-    let template = match crate::fast::method_overload(&function) {
-        Some(fast) => builder.build_fast(scope, fast),
-        None => builder.build(scope),
-    };
-    let f = template.get_function(scope).ok_or("failed to create function")?;
-    let js_name = meta.js_name();
-    let key = v8::String::new(scope, js_name).unwrap();
-    f.set_name(key);
-    Ok(Some(f))
-}
-
 /// JS value for a declaration, and whether it can be memoized on the global.
 fn resolve<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -204,27 +173,18 @@ fn resolve<'s>(
     }))
 }
 
-const PRELUDES: [(&str, &str); 8] = [
+const PRELUDES: [(&str, &str); 3] = [
     ("nativescript:tslib", include_str!("../../core/js/tslib.js")),
-    (
-        "nativescript:prelude",
-        include_str!("../../core/js/prelude.js"),
-    ),
+    ("nativescript:prelude", include_str!("../../core/js/prelude.js")),
     ("nativescript:web", include_str!("../../core/js/web.js")),
-    (
-        "nativescript:gobject",
-        include_str!("../../core/js/gobject.js"),
-    ),
+];
+
+/// Run after the platform's.
+const MODULES: [(&str, &str); 4] = [
     ("nativescript:net", include_str!("../../core/js/net.js")),
-    (
-        "nativescript:workers",
-        include_str!("../../core/js/workers.js"),
-    ),
+    ("nativescript:workers", include_str!("../../core/js/workers.js")),
     ("nativescript:hmr", include_str!("../../core/js/hmr.js")),
-    (
-        "nativescript:builtins",
-        include_str!("../../core/js/builtins.js"),
-    ),
+    ("nativescript:builtins", include_str!("../../core/js/builtins.js")),
 ];
 
 /// Runs the JS preludes (console, web APIs, process...).
@@ -233,12 +193,12 @@ pub fn install<'s>(scope: &mut v8::PinScope<'s, '_>, st: &State) -> Result<(), S
     let natives = crate::natives::create(scope, &argv);
     crate::net::install(scope, natives);
     crate::workers::install(scope, st, natives);
-    crate::frames::install(scope, natives);
-    crate::gobject::install(scope, natives);
+    platform::frames::install(scope, natives);
+    platform::install(scope, natives);
     crate::modules::install_hmr(scope, natives);
     crate::app_bundle::install(scope, natives);
     crate::text::install(scope).ok_or("failed to install TextEncoder/TextDecoder")?;
-    for (name, code) in PRELUDES {
+    for &(name, code) in PRELUDES.iter().chain(platform::SCRIPTS).chain(&MODULES) {
         let source = v8::String::new(scope, code).unwrap();
         let name = v8::String::new(scope, name).unwrap();
         let origin = v8::ScriptOrigin::new(

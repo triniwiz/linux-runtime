@@ -272,7 +272,7 @@ class NativeInfo {
 
     // [linux port] the keys are literals: made once
     static JSStringRef Key(const char* propertyKey) {
-        static std::unordered_map<const char*, JSStringRef> keys;
+        static thread_local std::unordered_map<const char*, JSStringRef> keys;
         JSStringRef& key = keys[propertyKey];
         if (key == nullptr) key = JSStringCreateWithUTF8CString(propertyKey);
         return key;
@@ -1980,22 +1980,48 @@ napi_status napi_create_bigint_uint64(napi_env env, uint64_t value, napi_value* 
 }
 
 // Built from a hex string: the C API has no words constructor.
+// [linux port] BigInts of any size: the C API only converts 64 bits, or text
+static constexpr uint64_t kDecimalChunk = 10000000000000000000ull;
+static constexpr size_t kDecimalChunkDigits = 19;
+
+static std::string DecimalFromWords(std::vector<uint64_t> words) {
+    std::string text;
+    while (!words.empty()) {
+        unsigned __int128 rest = 0;
+        for (size_t i = words.size(); i-- > 0;) {
+            rest = (rest << 64) | words[i];
+            words[i] = static_cast<uint64_t>(rest / kDecimalChunk);
+            rest %= kDecimalChunk;
+        }
+        while (!words.empty() && words.back() == 0) words.pop_back();
+        std::string chunk = std::to_string(static_cast<uint64_t>(rest));
+        if (!words.empty()) chunk.insert(0, kDecimalChunkDigits - chunk.size(), '0');
+        text.insert(0, chunk);
+    }
+    return text.empty() ? "0" : text;
+}
+
+static std::vector<uint64_t> WordsFromDecimal(const std::string& digits) {
+    std::vector<uint64_t> words;
+    for (char digit : digits) {
+        unsigned __int128 carry = digit - '0';
+        for (uint64_t& word : words) {
+            carry += static_cast<unsigned __int128>(word) * 10;
+            word = static_cast<uint64_t>(carry);
+            carry >>= 64;
+        }
+        if (carry) words.push_back(static_cast<uint64_t>(carry));
+    }
+    return words;
+}
+
 napi_status napi_create_bigint_words(napi_env env, int sign_bit, size_t word_count, const uint64_t* words, napi_value* result) {
     CHECK_ENV(env);
     CHECK_ARG(env, result);
     if (word_count > 0) CHECK_ARG(env, words);
-    std::string text = sign_bit ? "-0x" : "0x";
-    bool leading = true;
-    static const char digits[] = "0123456789abcdef";
-    for (size_t i = word_count; i-- > 0;) {
-        for (int shift = 60; shift >= 0; shift -= 4) {
-            int nibble = static_cast<int>((words[i] >> shift) & 0xF);
-            if (leading && nibble == 0) continue;
-            leading = false;
-            text.push_back(digits[nibble]);
-        }
-    }
-    if (leading) text = "0";
+    std::string text = DecimalFromWords(std::vector<uint64_t>(words, words + word_count));
+    // hexadecimal can't be negative
+    if (sign_bit && text != "0") text.insert(text.begin(), '-');
     JSStringRef string = JSStringCreateWithUTF8CString(text.c_str());
     JSValueRef exception{};
     JSValueRef big = JSBigIntCreateWithString(env->context, string, &exception);
@@ -2039,27 +2065,18 @@ napi_status napi_get_value_bigint_words(napi_env env, napi_value value, int* sig
     JSValueRef v = ToJSValue(value);
     if (!JSValueIsBigInt(env->context, v)) return napi_set_last_error(env, napi_bigint_expected);
     JSValueRef exception{};
-    bool negative = JSValueCompareInt64(env->context, v, 0, &exception) == kJSRelationConditionLessThan;
-    uint64_t magnitude;
-    bool fits;
-    if (negative) {
-        int64_t s = JSValueToInt64(env->context, v, &exception);
-        fits = JSValueCompareInt64(env->context, v, s, &exception) == kJSRelationConditionEqual;
-        magnitude = 0 - static_cast<uint64_t>(s);
-    } else {
-        magnitude = JSValueToUInt64(env->context, v, &exception);
-        fits = JSValueCompareUInt64(env->context, v, magnitude, &exception) == kJSRelationConditionEqual;
-    }
+    JSStringRef string = JSValueToStringCopy(env->context, v, &exception);
     CHECK_JSC(env, exception);
-    size_t needed = magnitude == 0 && fits ? 0 : (fits ? 1 : 2);
-    if (words == nullptr) {
-        *word_count = needed;
-        return napi_ok;
+    std::string text(JSStringGetMaximumUTF8CStringSize(string), '\0');
+    text.resize(JSStringGetUTF8CString(string, text.data(), text.size()) - 1);
+    JSStringRelease(string);
+    bool negative = text[0] == '-';
+    std::vector<uint64_t> all = WordsFromDecimal(text.substr(negative));
+    if (words != nullptr) {
+        if (sign_bit) *sign_bit = negative ? 1 : 0;
+        std::copy_n(all.begin(), std::min(all.size(), *word_count), words);
     }
-    if (sign_bit) *sign_bit = negative ? 1 : 0;
-    if (*word_count > 0) words[0] = magnitude;
-    if (*word_count > 1) words[1] = 0;
-    *word_count = needed;
+    *word_count = all.size();
     return napi_ok;
 }
 

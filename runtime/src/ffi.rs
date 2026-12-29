@@ -4,16 +4,17 @@
 use crate::fast::{self, Strings};
 use crate::interop::keys;
 use crate::marshal::{self, CallCx, Mem};
+use crate::platform::objects;
 use crate::state::State;
 use crate::structs;
 use crate::tagged::{self, info, Layout};
-use crate::{report_exception, throw_error};
+use crate::{report_exception, throw_error, weak};
 use libffi::raw;
 use nativescript_core::call::{
     CallDesc, FastCall, FloatRegs, IntRegs, ValueKind, FLOAT_REGS, INT_REGS,
 };
 use nativescript_core::closure::Closure;
-use nativescript_core::gobject::{self as gobj, GValue};
+use nativescript_core::main_loop::MainLoop;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use nativescript_core::closure::{RegisterClosure, Registers};
 use nativescript_metadata::{MetaId, Type};
@@ -110,7 +111,7 @@ impl CFunction {
             .iter()
             .map(|_| Cell::new((std::ptr::null(), 0)))
             .collect();
-        let ret_gobject = Cell::new(crate::gobject::pointee(&desc.signature[0]).is_none().then_some(false));
+        let ret_gobject = Cell::new(objects::pointee(&desc.signature[0]).is_none().then_some(false));
         Ok(CFunction {
             desc,
             state: st,
@@ -186,7 +187,7 @@ impl CFunction {
     }
 
     /// Slow API callback body.
-    unsafe fn invoke(
+    pub(crate) unsafe fn invoke(
         &self,
         info: *const v8::FunctionCallbackInfo,
         args: &v8::FunctionCallbackArguments,
@@ -320,7 +321,7 @@ impl CFunction {
             let address = ret as u64 as usize;
             let st = unsafe { &*self.state };
             let done = if self.returns_gobject() {
-                crate::gobject::live_slot(st, address)
+                objects::live_slot(st, address)
                     .map(|slot| unsafe { info::set_return_handle(info, slot) })
                     .is_some()
             } else {
@@ -356,8 +357,8 @@ impl CFunction {
             return known;
         }
         let st = unsafe { &*self.state };
-        let name = crate::gobject::pointee(&self.signature[0]).unwrap_or_default();
-        let known = crate::gobject::pointee_gtype(st, name) != 0;
+        let name = objects::pointee(&self.signature[0]).unwrap_or_default();
+        let known = objects::is_object_type(st, name);
         self.ret_gobject.set(Some(known));
         known
     }
@@ -724,13 +725,6 @@ pub unsafe extern "C" fn c_function_callback(info: *const v8::FunctionCallbackIn
     unsafe { function.invoke(info, &args, false) }
 }
 
-/// API callback of C functions as methods: the receiver is the first argument.
-pub unsafe extern "C" fn c_method_callback(info: *const v8::FunctionCallbackInfo) {
-    let args = v8::FunctionCallbackArguments::from_function_callback_info(unsafe { &*info });
-    let function = unsafe { &*(tagged::external_value(args.data()) as *const CFunction) };
-    unsafe { function.invoke(info, &args, true) }
-}
-
 #[inline(always)]
 unsafe fn arg<'s>(info: *const v8::FunctionCallbackInfo, method: bool, i: usize) -> v8::Local<'s, v8::Value> {
     if method {
@@ -755,23 +749,6 @@ pub fn function_for(st: &State, id: MetaId) -> Result<Rc<CFunction>, String> {
         meta.is_variadic(),
     )?);
     st.functions.borrow_mut().insert(id, function.clone());
-    Ok(function)
-}
-
-/// [`function_for`] with its int result read as a boolean: a gboolean property's getter.
-pub fn boolean_function_for(st: &State, id: MetaId) -> Result<Rc<CFunction>, String> {
-    let key = id | 1 << 63;
-    if let Some(f) = st.functions.borrow().get(&key) {
-        return Ok(f.clone());
-    }
-    let meta = st.meta.meta_at(id).ok_or("unknown function")?;
-    let address = st.symbol(&meta)? as usize;
-    let mut signature = meta.signature().unwrap_or_default();
-    if let Some(ret) = signature.first_mut() {
-        *ret = Type::Bool;
-    }
-    let function = Rc::new(CFunction::new(st, meta.name(), address, signature, meta.is_variadic())?);
-    st.functions.borrow_mut().insert(key, function.clone());
     Ok(function)
 }
 
@@ -819,11 +796,11 @@ pub fn function_from_pointer<'s>(
 pub struct ClosureData {
     /// `None` for a signal handler its instance's JS object holds: `function_slot` is a
     /// weak handle then, so the handler doesn't keep its instance alive
-    function: Option<v8::Global<v8::Function>>,
+    pub(crate) function: Option<v8::Global<v8::Function>>,
     /// handle slot of the function, null once a weak one is collected
-    function_slot: Cell<*const v8::Function>,
-    /// GMainContext of the JS thread, read from foreign threads
-    main_context: usize,
+    pub(crate) function_slot: Cell<*const v8::Function>,
+    /// loop of the JS thread, read from foreign threads
+    pub(crate) main_loop: MainLoop,
     signature: Vec<Type>,
     /// kinds of the arguments read from C
     args: Vec<ValueKind>,
@@ -833,15 +810,16 @@ pub struct ClosureData {
     /// per argument: (float register, register index), for register closures
     #[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64")), allow(dead_code))]
     slots: Vec<(bool, u8)>,
-    state: *const State,
+    pub(crate) state: *const State,
     closure: Option<ClosureCode>,
-    /// a vfunc of a JS GObject class: `function` is called on the JS object of the
+    /// a virtual function of a JS class: `function` is called on the JS object of the
     /// first argument (true: dispose, which mustn't resurrect it)
     method: Option<bool>,
-    /// a signal handler's: freed when GLib finalizes its closure, not by `interop.release`
-    handler: bool,
+    /// a signal handler's: freed with its connection, not by `interop.release`
+    pub(crate) handler: bool,
     /// passed to a signal handler after the signal's arguments
-    user_data: usize,
+    #[cfg_attr(target_env = "ohos", allow(dead_code))]
+    pub(crate) user_data: usize,
 }
 
 enum ClosureCode {
@@ -851,8 +829,26 @@ enum ClosureCode {
 }
 
 impl ClosureData {
+    pub(crate) fn new(st: &State) -> Self {
+        ClosureData {
+            function: None,
+            function_slot: Cell::new(std::ptr::null()),
+            main_loop: st.main_loop.clone(),
+            signature: Vec::new(),
+            args: Vec::new(),
+            ret: ValueKind::Void,
+            ret_size: 0,
+            slots: Vec::new(),
+            state: st,
+            closure: None,
+            method: None,
+            handler: false,
+            user_data: 0,
+        }
+    }
+
     #[inline]
-    fn code(&self) -> usize {
+    pub(crate) fn code(&self) -> usize {
         match &self.closure {
             Some(ClosureCode::Ffi(c)) => c.code as usize,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -868,10 +864,10 @@ impl ClosureData {
         !slot.is_null() && tagged::word(v) == unsafe { *(slot as *const usize) }
     }
 
-    fn reset_weak(&self) {
+    pub(crate) fn reset_weak(&self) {
         let slot = self.function_slot.replace(std::ptr::null());
         if self.function.is_none() && !slot.is_null() {
-            unsafe { crate::gobject::v8__Global__Reset(slot as *const v8::Data) };
+            unsafe { weak::reset(slot as *const v8::Data) };
         }
     }
 }
@@ -884,15 +880,8 @@ impl Drop for ClosureData {
 
 /// Runs during GC: the weak function of a handler was collected with its instance's JS object.
 unsafe extern "C" fn function_collected(info: *const c_void) {
-    let slot = unsafe { &*(crate::gobject::v8__WeakCallbackInfo__GetParameter(info) as *const Cell<*const v8::Function>) };
-    unsafe { crate::gobject::v8__Global__Reset(slot.replace(std::ptr::null()) as *const v8::Data) };
-}
-
-/// Drops the weak handles of handlers while the isolate is still there.
-pub fn reset_weak_handlers(st: &State) {
-    for c in st.closures.borrow().values() {
-        c.reset_weak();
-    }
+    let slot = unsafe { &*(weak::parameter(info) as *const Cell<*const v8::Function>) };
+    unsafe { weak::reset(slot.replace(std::ptr::null()) as *const v8::Data) };
 }
 
 /// Closure state calling `function`: cached per signature, freed by `interop.release`.
@@ -914,7 +903,7 @@ fn closure_data_for<'s>(
     Ok(ptr)
 }
 
-fn new_closure_data<'s>(
+pub(crate) fn new_closure_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     st: &State,
     function: v8::Local<'s, v8::Function>,
@@ -940,21 +929,13 @@ fn new_closure_data<'s>(
             }
         }
     }
-    let mut data = Box::new(ClosureData {
-        function: None,
-        function_slot: Cell::new(std::ptr::null()),
-        main_context: st.main_context.context,
-        signature: signature.to_vec(),
-        args: signature[1..].iter().map(ValueKind::of_ret).collect(),
-        ret,
-        ret_size: st.layout(&signature[0])?.size,
-        slots,
-        state: st as *const State,
-        closure: None,
-        method,
-        handler: false,
-        user_data: 0,
-    });
+    let mut data = Box::new(ClosureData::new(st));
+    data.signature = signature.to_vec();
+    data.args = signature[1..].iter().map(ValueKind::of_ret).collect();
+    data.ret = ret;
+    data.ret_size = st.layout(&signature[0])?.size;
+    data.slots = slots;
+    data.method = method;
     hold(scope, &mut data, function, false);
     let userdata = &mut *data as *mut ClosureData as *mut c_void;
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -971,11 +952,11 @@ fn new_closure_data<'s>(
     Ok(ptr)
 }
 
-fn hold<'s>(scope: &mut v8::PinScope<'s, '_>, data: &mut ClosureData, function: v8::Local<'s, v8::Function>, weak: bool) {
+pub(crate) fn hold<'s>(scope: &mut v8::PinScope<'s, '_>, data: &mut ClosureData, function: v8::Local<'s, v8::Function>, weak: bool) {
     if weak {
         let isolate: &mut v8::Isolate = scope;
         let parameter = &data.function_slot as *const Cell<*const v8::Function> as *const c_void;
-        let slot = crate::gobject::new_weak(isolate, function.into(), parameter, function_collected);
+        let slot = weak::new(isolate, function.into(), parameter, function_collected);
         data.function_slot.set(slot as *const v8::Function);
     } else {
         let global = v8::Global::new(scope, function);
@@ -983,60 +964,6 @@ fn hold<'s>(scope: &mut v8::PinScope<'s, '_>, data: &mut ClosureData, function: 
         data.function_slot.set(unsafe { v8::Handle::get_unchecked(&global) as *const v8::Function });
         data.function = Some(global);
     }
-}
-
-/// A signal handler called by its GClosure's marshal ([`handler_marshal`]) with the
-/// signal's GValues, so it needs no C entry point or signature of its own. Freed by
-/// [`release_handler`]. `weak`: the caller keeps `function` alive.
-pub fn marshal_handler<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    st: &State,
-    function: v8::Local<'s, v8::Function>,
-    user_data: usize,
-    weak: bool,
-) -> usize {
-    let mut data = Box::new(ClosureData {
-        function: None,
-        function_slot: Cell::new(std::ptr::null()),
-        main_context: st.main_context.context,
-        signature: Vec::new(),
-        args: Vec::new(),
-        ret: ValueKind::Void,
-        ret_size: 0,
-        slots: Vec::new(),
-        state: st as *const State,
-        closure: None,
-        method: None,
-        handler: true,
-        user_data,
-    });
-    hold(scope, &mut data, function, weak);
-    let ptr = &*data as *const ClosureData as usize;
-    st.closures.borrow_mut().insert(ptr, data);
-    ptr
-}
-
-/// GClosureMarshal of [`marshal_handler`]'s closures.
-pub unsafe extern "C" fn handler_marshal(
-    closure: *mut c_void,
-    ret: *mut GValue,
-    n: u32,
-    params: *const GValue,
-    _hint: *mut c_void,
-    _marshal_data: *mut c_void,
-) {
-    let data = unsafe { &*(gobj::closure_data(closure) as *const ClosureData) };
-    let st = unsafe { &*data.state };
-    if !on_js_thread(st) {
-        let (ret, params) = (ret as usize, params as usize);
-        crate::event_loop::run_on_js_thread(
-            data.main_context,
-            Box::new(move || unsafe { marshal_js(data, ret as *mut GValue, n as usize, params as *const GValue) }),
-        );
-        return;
-    }
-    unsafe { marshal_js(data, ret, n as usize, params) };
-    crate::event_loop::schedule_microtasks(st);
 }
 
 extern "C" {
@@ -1079,6 +1006,7 @@ macro_rules! js_scope {
         v8::tc_scope!(let $tc, scope);
     };
 }
+#[cfg(not(target_env = "ohos"))]
 pub(crate) use js_scope;
 
 extern "C" {
@@ -1097,7 +1025,7 @@ extern "C" {
 
 /// `Function::call` without the binding's lookups of the current context and isolate.
 #[inline]
-fn call<'s>(
+pub(crate) fn call<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<v8::Context>,
     function: &v8::Function,
@@ -1117,80 +1045,9 @@ fn call<'s>(
     }
 }
 
-unsafe fn marshal_js(data: &ClosureData, ret: *mut GValue, n: usize, params: *const GValue) {
-    let st = unsafe { &*data.state };
-    let Some(context) = st.context_local() else {
-        return;
-    };
-    let isolate = unsafe { &mut *st.isolate.get() };
-    js_scope!(tc, isolate, context);
-    let Some(function) = (unsafe { data.function_slot.get().as_ref() }) else {
-        return;
-    };
-    let rooted;
-    let function = if data.function.is_none() {
-        // a GC while the arguments are read could collect a weak one
-        rooted = v8::Local::new(tc, unsafe { std::mem::transmute::<&v8::Function, v8::Local<v8::Function>>(function) });
-        &*rooted
-    } else {
-        function
-    };
-    let undefined: v8::Local<v8::Value> = v8::undefined(tc).into();
-    let mut inline = [undefined; 8];
-    let mut heap = Vec::new();
-    let argv = if n < inline.len() {
-        &mut inline[..n + 1]
-    } else {
-        heap.resize(n + 1, undefined);
-        &mut heap[..]
-    };
-    for (i, arg) in argv[..n].iter_mut().enumerate() {
-        *arg = unsafe { crate::gobject::signal_arg(tc, st, params.add(i)) };
-    }
-    argv[n] = match data.user_data {
-        0 => v8::null(tc).into(),
-        a => crate::interop::new_pointer(tc, st, a, None).into(),
-    };
-    let Some(result) = call(tc, context, function, undefined, argv) else {
-        if !tc.has_terminated() {
-            if let Some(exception) = tc.exception() {
-                let message = tc.message();
-                report_exception(tc, exception, message);
-                st.uncaught.set(st.uncaught.get() + 1);
-            }
-        }
-        return;
-    };
-    if !ret.is_null() && unsafe { (*ret).g_type } != 0 {
-        if let Err(e) = unsafe { crate::gobject::set_value(tc, ret, result) } {
-            eprintln!("[nativescript] signal handler return value: {e}");
-        }
-    }
-}
-
-fn on_js_thread(st: &State) -> bool {
+pub(crate) fn on_js_thread(st: &State) -> bool {
     thread_local!(static THREAD: std::thread::ThreadId = std::thread::current().id());
     THREAD.with(|t| *t) == st.thread
-}
-
-/// C function pointer for a vfunc slot: calls `method` on the JS object of its first
-/// argument, the instance. Lives as long as the runtime, like the class.
-pub fn method_closure<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    st: &State,
-    method: v8::Local<'s, v8::Function>,
-    signature: &[Type],
-    dispose: bool,
-) -> Result<usize, String> {
-    new_closure_data(scope, st, method, signature, Some(dispose)).map(|d| unsafe { (*d).code() })
-}
-
-/// Frees a signal handler's closure: GLib finalized its GClosure.
-pub fn release_handler(st: &State, data: usize) {
-    let released = st.closures.borrow_mut().remove(&data);
-    if released.is_some() {
-        st.closure_generation.set(st.closure_generation.get() + 1);
-    }
 }
 
 /// C function pointer calling `function`; cached per signature, freed by `interop.release`.
@@ -1246,7 +1103,7 @@ unsafe extern "C" fn closure_trampoline(
         // called by C on another thread: run on the JS thread and wait
         let (ret, args) = (ret as usize, args as usize);
         crate::event_loop::run_on_js_thread(
-            data.main_context,
+            &data.main_loop,
             Box::new(move || unsafe {
                 invoke_js(data, ret as *mut c_void, args as *mut *mut c_void);
             }),
@@ -1318,14 +1175,14 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
     if let Some(dispose) = data.method {
         let address = unsafe { (*args as *const usize).read_unaligned() };
         if dispose {
-            crate::gobject::enter_dispose(st, address);
+            objects::enter_dispose(st, address);
             disposing = Some(address);
         }
-        match crate::gobject::instance(tc, st, address, dispose) {
+        match objects::instance(tc, st, address, dispose) {
             Some(object) => recv = object.into(),
             None => {
                 if let Some(a) = disposing {
-                    crate::gobject::leave_dispose(st, a);
+                    objects::leave_dispose(st, a);
                 }
                 return;
             }
@@ -1344,7 +1201,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
     for (i, ty) in data.signature[1 + first..].iter().enumerate() {
         let src = unsafe { *args.add(i + first) } as *const u8;
         argv[i] = match data.args[i + first] {
-            ValueKind::Pointer if crate::gobject::pointee(ty).is_none() => {
+            ValueKind::Pointer if objects::pointee(ty).is_none() => {
                 match unsafe { (src as *const usize).read_unaligned() } {
                     0 => v8::null(tc).into(),
                     a => crate::interop::new_pointer(tc, st, a, None).into(),
@@ -1364,7 +1221,7 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
     }
     let called = call(tc, context, function, recv, argv);
     if let Some(a) = disposing {
-        crate::gobject::leave_dispose(st, a);
+        objects::leave_dispose(st, a);
     }
     // an empty result means an exception or termination
     let Some(result) = called else {

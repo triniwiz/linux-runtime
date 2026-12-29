@@ -13,6 +13,7 @@ results.fromNative = [fromNative.inc(), fromNative.value, fromNative instanceof 
 results.typeTag = [c, fromNative, {}, Object.create(c)].map(addon.isCounter);
 results.wrapSemantics = addon.wrapSemantics();
 results.arrayBuffersWithoutData = addon.arrayBuffersWithoutData();
+results.bigints = [0n, -1n, 2n ** 64n - 1n, -(2n ** 130n) - 7n].map((v) => addon.echoBigInt(v) === v);
 addon.holdUntilExit();
 const ext = addon.externalBuffer();
 const before = new TextDecoder().decode(ext);

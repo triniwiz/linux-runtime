@@ -2,15 +2,11 @@
 // hermes_node_api), replacing hermes_api.cpp, which is tied to Windows (WER,
 // inspector stubs).
 
-#include "hermes/BCGen/HBC/BCProviderFromSrc.h"
+#include "hermes_runtime.h"
+
 #include "hermes/VM/Callable.h"
-#include "hermes/VM/Runtime.h"
-#include "hermes/hermes.h"
-#include "hermes_node_api.h"
 
 #include <cstdio>
-#include <deque>
-#include <memory>
 #include <string>
 
 namespace hermes::node_api {
@@ -23,25 +19,6 @@ namespace {
 using ::hermes::vm::CallResult;
 using ::hermes::vm::ExecutionStatus;
 using ::hermes::vm::HermesValue;
-
-// Node-API finalizers posted from the GC, run by js_execute_pending_jobs.
-class TaskQueue final : public ::hermes::node_api::TaskRunner {
- public:
-  void post(std::unique_ptr<::hermes::node_api::Task> task) noexcept override {
-    tasks_.push_back(std::move(task));
-  }
-
-  void run() {
-    while (!tasks_.empty()) {
-      auto task = std::move(tasks_.front());
-      tasks_.pop_front();
-      task->invoke();
-    }
-  }
-
- private:
-  std::deque<std::unique_ptr<::hermes::node_api::Task>> tasks_;
-};
 
 class StringBuffer final : public ::hermes::Buffer {
  public:
@@ -60,18 +37,6 @@ class BorrowedBuffer final : public ::hermes::Buffer {
 };
 
 } // namespace
-
-struct napi_runtime__ {
-  std::unique_ptr<facebook::hermes::HermesRuntime> jsi;
-  ::hermes::vm::Runtime *vm{};
-  std::shared_ptr<TaskQueue> tasks = std::make_shared<TaskQueue>();
-  ::hermes::hbc::CompileFlags flags{};
-  napi_env env{};
-};
-typedef napi_runtime__ *napi_runtime;
-
-// Hermes builds with -fvisibility=hidden
-#define JS_API __attribute__((visibility("default")))
 
 namespace {
 
@@ -244,20 +209,38 @@ JS_API int js_is_bytecode(const uint8_t *data, size_t size) {
   return api->isHermesBytecode(data, size) ? 1 : 0;
 }
 
-// Promise jobs, then finalizers. A throwing job leaves its exception pending.
+static napi_status drainJobs(napi_env env, ::hermes::vm::Runtime &vm) {
+  return vm.hasMicrotaskQueue()
+      ? ::hermes::node_api::checkJSErrorStatus(env, vm.drainJobs())
+      : napi_ok;
+}
+
+// Promise jobs, FinalizationRegistry callbacks, then finalizers. A throwing one leaves its
+// exception pending.
 JS_API napi_status js_execute_pending_jobs(napi_env env) {
   if (!current)
     return napi_invalid_arg;
   ::hermes::vm::Runtime &vm = *current->vm;
-  if (vm.hasMicrotaskQueue()) {
-    napi_status status =
-        ::hermes::node_api::checkJSErrorStatus(env, vm.drainJobs());
-    if (status != napi_ok)
-      return status;
-  }
+  napi_status status = drainJobs(env, vm);
+  if (status != napi_ok)
+    return status;
   vm.clearKeptObjects();
+  status = ::hermes::node_api::checkJSErrorStatus(
+      env, vm.cleanUpFinalizationCallbacks());
+  if (status == napi_ok)
+    status = drainJobs(env, vm);
+  if (status != napi_ok)
+    return status;
   current->tasks->run();
   return ::hermes::node_api::runPendingFinalizers(env);
+}
+
+JS_API void js_watch_termination(napi_runtime runtime, const bool *) {
+  runtime->flags.emitAsyncBreakCheck = true;
+}
+
+JS_API void js_terminate(napi_runtime runtime) {
+  runtime->vm->triggerTimeoutAsyncBreak();
 }
 
 JS_API napi_status js_get_runtime_version(napi_env env, napi_value *version) {
