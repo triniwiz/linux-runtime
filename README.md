@@ -1,12 +1,18 @@
-# Linux Runtime for NativeScript
+# NativeScript for Linux and HarmonyOS
 
-The NativeScript runtime for the Linux desktop. It makes C libraries (libc, GLib, GTK, X11, ...) callable
-from JavaScript: a clang-based metadata generator turns their headers into binary metadata and
-TypeScript typings, and the runtime resolves JavaScript globals from that metadata and calls into C.
-The same interop is available in Node.js and Electron as the `@nativescript/linux-napi` addon.
+The NativeScript runtime for the Linux desktop and for HarmonyOS. It makes C libraries callable from
+JavaScript: a clang-based metadata generator turns their headers into binary metadata and TypeScript
+typings, and the runtime resolves JavaScript globals from that metadata and calls into C.
 
-HarmonyOS apps run on the same runtime, with a bridge to ArkTS: see [`harmonyos/`](harmonyos).
-Everything below is about Linux.
+| | Linux | HarmonyOS |
+|---|---|---|
+| C libraries | libc, GLib, GTK, X11 and any other | the native SDK and the app's own |
+| Also | GObject classes, signals and properties | ArkTS modules, system kits and ArkUI |
+| Engines | V8, QuickJS, Hermes, JavaScriptCore | V8, QuickJS, Hermes, the system's JSVM |
+| Packages | `@nativescript/linux`, and `@nativescript/linux-napi` for Node.js and Electron | `@nativescript/harmonyos`, not on npm yet |
+| Documentation | this page | [`harmonyos/`](harmonyos) |
+
+On Linux:
 
 ```js
 gtk_init();
@@ -18,13 +24,26 @@ const int = (p) => new interop.Reference(interop.types.int32, p).value;
 qsort(nums, nums.length, 4, (a, b) => int(a) - int(b)); // JS function as a C callback
 ```
 
+On HarmonyOS:
+
+```js
+import { host } from 'ns:arkts';
+import { window } from '@kit.ArkUI';
+
+console.log(getpid());
+const main = await window.getLastWindow(host.context);
+```
+
+Apps for both are built with the NativeScript CLI. Everything below is about Linux; building, testing and
+the ArkTS bridge of HarmonyOS are in [its own README](harmonyos/README.md).
+
 ## Projects
 
 | Path | |
 |---|---|
-| [`metadata-generator/`](metadata-generator) | Parses the C headers listed in `linux/sdk.json` (GTK 4) or `linux/sdk-gtk3.json` (GTK 3) and writes binary metadata and `.d.ts` typings |
+| [`metadata-generator/`](metadata-generator) | Parses the C headers listed in `linux/sdk.json` (GTK 4) or `linux/sdk-gtk3.json` (GTK 3), or the HarmonyOS SDK's (`ohos/`), and writes binary metadata and `.d.ts` typings |
 | [`metadata/`](metadata) | Rust reader for the binary metadata |
-| [`core/`](core) | Engine independent parts: module resolution, C layouts and calls, the GLib event loop, `app.nsbundle`, the JS preludes |
+| [`core/`](core) | Engine independent parts: module resolution, C layouts and calls, the event loop, `app.nsbundle`, the JS preludes |
 | [`runtime/`](runtime) | The V8 runtime (rusty_v8): C interop, ES modules and CommonJS, fetch and WebSocket, workers, DevTools |
 | [`cli/`](cli) | `ns-linux`, the runtime executable |
 | [`napi/`](napi), [`engines/`](engines) | The same runtime over Node-API, on QuickJS, V8, JavaScriptCore and Hermes ([engines/README.md](engines/README.md)) |
