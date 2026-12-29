@@ -39,6 +39,17 @@ pub unsafe extern "C" fn ns_v8_pump(isolate: *mut v8::RealIsolate) {
     }
 }
 
+/// Drops the platform's tasks for an isolate about to be disposed: the next one may get its address.
+#[no_mangle]
+pub unsafe extern "C" fn ns_v8_isolate_gone(isolate: *mut v8::RealIsolate) {
+    extern "C" {
+        fn v8__Platform__NotifyIsolateShutdown(platform: *mut v8::Platform, isolate: *mut v8::RealIsolate);
+    }
+    if let Some(platform) = PLATFORM.get() {
+        v8__Platform__NotifyIsolateShutdown(&**platform as *const v8::Platform as *mut _, isolate);
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ns_v8_fatal_error(location: *const c_char, message: *const c_char) {
     let text = |p: *const c_char| {

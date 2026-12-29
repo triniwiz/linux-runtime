@@ -6,8 +6,12 @@ pub mod call;
 pub mod closure;
 pub mod config;
 pub mod icu;
+#[cfg(feature = "net")]
+pub mod inspector;
 pub mod longdouble;
 pub mod native;
+#[cfg(feature = "net")]
+pub mod net;
 pub mod nsbundle;
 pub mod platform;
 pub mod resolve;

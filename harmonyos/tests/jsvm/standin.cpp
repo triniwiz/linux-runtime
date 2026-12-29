@@ -21,7 +21,8 @@ struct JSVM_Script__ {
   std::string file;
 };
 
-static napi_env env_;
+// one per thread
+static thread_local napi_env env_;
 static JSVM_HandlerForPromiseReject reject_;
 
 static napi_env in(JSVM_Env env) { return reinterpret_cast<napi_env>(env); }
@@ -97,6 +98,7 @@ JSVM_Status OH_JSVM_CompileScriptWithOrigin(JSVM_Env, JSVM_Value source, const u
   *script = new JSVM_Script__{in(source), origin->resourceName};
   return JSVM_OK;
 }
+JSVM_Status OH_JSVM_OpenInspector(JSVM_Env, const char *, uint16_t) { return JSVM_GENERIC_FAILURE; }
 JSVM_Status OH_JSVM_RunScript(JSVM_Env env, JSVM_Script script, JSVM_Value *result) {
   auto status = js_execute_script(in(env), script->source, script->file.c_str(), in(result));
   delete script;

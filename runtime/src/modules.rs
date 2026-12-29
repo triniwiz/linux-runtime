@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 fn source<'s>(scope: &mut v8::PinScope<'s, '_>, path: &Path) -> Load<v8::Local<'s, v8::String>> {
     if is_url(path) {
-        let text = crate::net::fetch_text(&path.to_string_lossy()).map(strip_shebang)?;
+        let main_loop = crate::event_loop::current().map(|st| st.main_loop.clone());
+        let text = nativescript_core::net::fetch_text(main_loop.as_ref(), &path.to_string_lossy()).map(strip_shebang)?;
         return v8::String::new(scope, &text).ok_or(Some("module too large".to_string()));
     }
     crate::app_bundle::source_string(scope, path).map_err(Some)
@@ -1106,7 +1107,7 @@ fn dev_create_require<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut 
 }
 
 fn dev_set_boot_complete<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {
-    crate::net::set_dev_boot_complete(args.get(0).boolean_value(scope));
+    nativescript_core::net::set_dev_boot_complete(args.get(0).boolean_value(scope));
 }
 
 fn dev_set_builtin<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, _rv: Rv<'s>) {

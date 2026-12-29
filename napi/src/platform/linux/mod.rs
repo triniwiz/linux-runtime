@@ -45,10 +45,10 @@ pub fn install(js: Js, natives: napi_value) {
 /// After the runtime is set up: SIGUSR1 calls `global.__onLiveSync()` (the CLI signals after
 /// syncing files).
 #[cfg(feature = "engine")]
-pub fn started() {
+pub fn started(st: &State) {
     use nativescript_core::nsbundle::{fuses, Fuse};
     // release builds: no LiveSync hook (any same-user process could reset the UI)
-    if fuses::get().is_on(Fuse::EnvOverrides) {
+    if st.host.parent.is_none() && fuses::get().is_on(Fuse::EnvOverrides) {
         nativescript_core::platform::glib::on_signal(libc::SIGUSR1, || {
             if let Some(st) = crate::state::current() {
                 crate::event_loop::livesync(st);
@@ -61,6 +61,9 @@ pub fn started() {
 pub fn alive(_: &State) -> bool {
     false
 }
+
+#[cfg(feature = "engine")]
+pub fn stop(_: &State) {}
 
 /// Work to do after each checkpoint.
 pub fn drain(st: &State) {

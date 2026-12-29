@@ -28,6 +28,11 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    // `ns run` after it pushed changed files
+    if (this.context.applicationInfo.debug && want.parameters?.['nativescript'] === 'livesync') {
+      nativescript.livesync();
+      return;
+    }
     nativescript.emit('newWant', want, launchParam);
   }
 

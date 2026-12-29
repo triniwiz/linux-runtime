@@ -214,6 +214,18 @@ napi_status js_free_runtime(napi_runtime rt) {
   return out(status);
 }
 
+// JSVM-API can't stop a running script
+void js_watch_termination(napi_runtime, const bool *) {}
+void js_terminate(napi_runtime) {}
+
+// JSVM serves DevTools itself.
+int js_debugger_start(napi_env env, napi_runtime, uint16_t port, const void *) {
+  return OH_JSVM_OpenInspector(in(env), "127.0.0.1", port) == JSVM_OK ? 2 : 0;
+}
+void *js_debugger_connect(napi_runtime, uint64_t) { return nullptr; }
+void js_debugger_receive(void *, const char *, size_t) {}
+void js_debugger_disconnect(void *) {}
+
 // Platform tasks, then microtasks; a throw is left pending for the host.
 napi_status js_execute_pending_jobs(napi_env env) {
   for (bool ran = true; ran && OH_JSVM_PumpMessageLoop(runtime->vm, &ran) == JSVM_OK;) {

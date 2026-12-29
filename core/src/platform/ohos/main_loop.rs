@@ -1,8 +1,10 @@
 //! The event loop of a JS thread: timers and jobs posted from any thread. A host loop can
 //! drive it by watching [`MainLoop::fd`] and calling [`MainLoop::iterate`].
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,15 @@ struct Sources {
     last_id: u64,
     /// removed while its callback runs
     running: Vec<(u64, bool)>,
+    guest: Option<Instant>,
+}
+
+/// Another event loop on our thread, which runs with ours.
+pub trait Guest {
+    /// Readable while it has events.
+    fn fd(&self) -> RawFd;
+    /// Runs what's due. Returns how long it can wait for events, None for as long as it takes.
+    fn run(&self) -> Option<Duration>;
 }
 
 struct Inner {
@@ -37,7 +48,8 @@ pub struct MainLoop(Arc<Inner>);
 static MAIN: OnceLock<MainLoop> = OnceLock::new();
 
 thread_local! {
-    static CURRENT: std::cell::OnceCell<MainLoop> = const { std::cell::OnceCell::new() };
+    static CURRENT: OnceCell<MainLoop> = const { OnceCell::new() };
+    static GUEST: RefCell<Option<Rc<dyn Guest>>> = const { RefCell::new(None) };
 }
 
 fn owned(fd: RawFd, what: &str) -> OwnedFd {
@@ -63,11 +75,9 @@ impl MainLoop {
                 ),
             )
         };
-        let mut event = libc::epoll_event { events: libc::EPOLLIN as u32, u64: 0 };
-        // SAFETY: both descriptors are open
-        let added = unsafe { libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, timer.as_raw_fd(), &mut event) };
-        assert!(added == 0, "epoll_ctl: {}", std::io::Error::last_os_error());
-        MainLoop(Arc::new(Inner { sources: Default::default(), epoll, timer }))
+        let main = MainLoop(Arc::new(Inner { sources: Default::default(), epoll, timer }));
+        main.control(libc::EPOLL_CTL_ADD, main.0.timer.as_raw_fd());
+        main
     }
 
     /// This thread's loop, created on first use.
@@ -97,8 +107,9 @@ impl MainLoop {
 
     /// Arms the timer for the earliest source; a due one makes it fire at once.
     fn arm(&self, sources: &Sources) {
-        let wait = match sources.by_due.first_key_value() {
-            Some((due, _)) => due.0.saturating_duration_since(Instant::now()).max(Duration::from_nanos(1)),
+        let first = sources.by_due.first_key_value().map(|(due, _)| due.0);
+        let wait = match first.into_iter().chain(sources.guest).min() {
+            Some(due) => due.saturating_duration_since(Instant::now()).max(Duration::from_nanos(1)),
             None => Duration::ZERO,
         };
         let spec = libc::itimerspec {
@@ -107,6 +118,26 @@ impl MainLoop {
         };
         // SAFETY: valid descriptor and spec
         unsafe { libc::timerfd_settime(self.0.timer.as_raw_fd(), 0, &spec, std::ptr::null_mut()) };
+    }
+
+    fn control(&self, operation: i32, fd: RawFd) {
+        let mut event = libc::epoll_event { events: libc::EPOLLIN as u32, u64: 0 };
+        // SAFETY: both descriptors are open
+        let status = unsafe { libc::epoll_ctl(self.fd(), operation, fd, &mut event) };
+        assert!(status == 0, "epoll_ctl: {}", std::io::Error::last_os_error());
+    }
+
+    pub fn host(&self, guest: Rc<dyn Guest>) {
+        self.control(libc::EPOLL_CTL_ADD, guest.fd());
+        GUEST.set(Some(guest));
+        self.wake();
+    }
+
+    pub fn evict(&self) {
+        if let Some(guest) = GUEST.take() {
+            self.control(libc::EPOLL_CTL_DEL, guest.fd());
+            self.0.sources.lock().unwrap().guest = None;
+        }
     }
 
     fn insert(&self, sources: &mut Sources, due: Due, source: Source) {
@@ -189,7 +220,13 @@ impl MainLoop {
                 sources.by_due.insert(Due(next, due.1), source);
             }
         }
-        let sources = self.0.sources.lock().unwrap();
+        let guest = GUEST.take().map(|guest| {
+            let wait = guest.run();
+            GUEST.set(Some(guest));
+            wait
+        });
+        let mut sources = self.0.sources.lock().unwrap();
+        sources.guest = guest.flatten().map(|wait| Instant::now() + wait);
         let mut expirations = 0u64;
         // SAFETY: reads 8 bytes; nonblocking
         unsafe { libc::read(self.0.timer.as_raw_fd(), (&mut expirations as *mut u64).cast(), 8) };
@@ -201,6 +238,7 @@ impl MainLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc::channel;
 
@@ -232,6 +270,44 @@ mod tests {
         while rx.try_recv().is_err() {
             main.iterate(true);
         }
+    }
+
+    #[test]
+    fn a_guest_runs_with_it() {
+        struct Pipe(RawFd, RawFd, Cell<u32>);
+        impl Guest for Pipe {
+            fn fd(&self) -> RawFd {
+                self.0
+            }
+            fn run(&self) -> Option<Duration> {
+                self.2.set(self.2.get() + 1);
+                let mut byte = 0u8;
+                // SAFETY: a nonblocking pipe
+                unsafe { libc::read(self.0, (&mut byte as *mut u8).cast(), 1) };
+                (self.2.get() == 1).then_some(Duration::from_millis(20))
+            }
+        }
+        let mut fds = [0; 2];
+        // SAFETY: room for two descriptors
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+        let main = MainLoop::new();
+        let guest = Rc::new(Pipe(fds[0], fds[1], Cell::new(0)));
+        main.host(guest.clone());
+        main.iterate(true);
+        assert_eq!(guest.2.get(), 1);
+        // a later timer of ours doesn't delay it
+        main.add_timer(Duration::from_secs(60), Box::new(|| false));
+        let start = Instant::now();
+        main.iterate(true);
+        assert!(guest.2.get() == 2 && start.elapsed() < Duration::from_secs(1));
+        // SAFETY: the pipe's open end
+        unsafe { libc::write(guest.1, [1u8].as_ptr().cast(), 1) };
+        main.iterate(true);
+        assert_eq!(guest.2.get(), 3);
+        main.evict();
+        main.wake();
+        main.iterate(true);
+        assert_eq!(guest.2.get(), 3);
     }
 
     #[test]

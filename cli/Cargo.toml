@@ -14,3 +14,6 @@ nativescript-runtime.workspace = true
 nativescript-core.workspace = true
 nativescript-metadata.workspace = true
 libc.workspace = true
+
+[dev-dependencies]
+tungstenite = "0.24"

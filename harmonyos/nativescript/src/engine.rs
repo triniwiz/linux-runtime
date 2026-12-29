@@ -58,12 +58,6 @@ pub unsafe fn attach(runtime: &mut Runtime, env: Env, module: &str, kits: serde_
     }
 }
 
-#[cfg(feature = "v8")]
 pub fn inspect(runtime: &mut Runtime, port: u16) -> Result<(), String> {
     runtime.start_inspector(port, false, "NativeScript")
-}
-
-#[cfg(not(feature = "v8"))]
-pub fn inspect(_: &mut Runtime, _: u16) -> Result<(), String> {
-    Err("the inspector needs the default V8 runtime".into())
 }

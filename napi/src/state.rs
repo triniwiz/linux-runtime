@@ -52,6 +52,34 @@ pub struct State {
     pub globals_target: Cell<napi_ref>,
     /// (free function, address) of collected adopted pointers, freed at the next checkpoint
     pub adopted: RefCell<Vec<(usize, usize)>>,
+    #[cfg(feature = "engine")]
+    pub host: Host,
+}
+
+#[cfg(feature = "engine")]
+#[derive(Default)]
+pub struct Host {
+    pub engine: String,
+    last_id: Cell<u32>,
+    pub websockets: RefCell<HashMap<u32, nativescript_core::net::WebSocket>>,
+    pub ws_dispatch: Cell<napi_ref>,
+    pub workers: RefCell<HashMap<u32, Arc<crate::workers::Link>>>,
+    pub worker_dispatch: Cell<napi_ref>,
+    pub parent: Option<crate::workers::Parent>,
+    pub last_error: RefCell<Option<String>>,
+    pub inspector: RefCell<Option<Arc<crate::inspector::Inspector>>>,
+}
+
+#[cfg(feature = "engine")]
+impl Host {
+    pub fn new(engine: &str, parent: Option<crate::workers::Parent>) -> Self {
+        Host { engine: engine.to_owned(), parent, ..Default::default() }
+    }
+
+    pub fn next_id(&self) -> u32 {
+        self.last_id.set(self.last_id.get() + 1);
+        self.last_id.get()
+    }
 }
 
 impl std::ops::Deref for State {
@@ -90,7 +118,16 @@ impl State {
             module_file: Default::default(),
             globals_target: Cell::new(std::ptr::null_mut()),
             adopted: Default::default(),
+            #[cfg(feature = "engine")]
+            host: Default::default(),
         }
+    }
+
+    pub fn terminated(&self) -> bool {
+        #[cfg(feature = "engine")]
+        return self.host.parent.as_ref().is_some_and(|p| p.terminated());
+        #[cfg(not(feature = "engine"))]
+        false
     }
 
     #[inline]

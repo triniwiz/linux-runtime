@@ -842,6 +842,7 @@ dependencies = [
  "nativescript-core",
  "nativescript-metadata",
  "nativescript-runtime",
+ "tungstenite",
 ]
 
 [[package]]
@@ -855,6 +856,8 @@ dependencies = [
  "pkg-config",
  "ring",
  "serde_json",
+ "tungstenite",
+ "ureq",
  "url",
 ]
 
@@ -864,6 +867,8 @@ version = "0.1.0"
 dependencies = [
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
@@ -873,6 +878,7 @@ dependencies = [
  "cc",
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "tungstenite",
 ]
 
 [[package]]
@@ -882,6 +888,7 @@ dependencies = [
  "cc",
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "tungstenite",
 ]
 
 [[package]]
@@ -902,7 +909,6 @@ dependencies = [
  "oxc",
  "oxc_transformer_plugins",
  "serde_json",
- "ureq",
  "url",
 ]
 
@@ -919,6 +925,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "nativescript-napi",
+ "tungstenite",
 ]
 
 [[package]]
@@ -931,7 +938,6 @@ dependencies = [
  "nativescript-metadata",
  "serde_json",
  "tungstenite",
- "ureq",
  "url",
  "v8",
 ]
@@ -944,6 +950,7 @@ dependencies = [
  "nativescript-core",
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "tungstenite",
  "v8",
 ]
 

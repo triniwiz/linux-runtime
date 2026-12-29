@@ -21,6 +21,9 @@ mkdir -p "$project/entry/libs/arm64-v8a"
   -DNODE_GYP_MODULE_NAME=addon -I $addon/include $addon/addon.c -lace_napi.z -o "$project/entry/libs/arm64-v8a/libaddon.so"
 cp harmonyos/tests/arkts/sample.mjs "$main/ets/entryability/sample.js"
 cp harmonyos/tests/arkts/emulator/Tests.ts "$main/ets/entryability/"
+cp harmonyos/tests/arkts/emulator/Helper.ets "$main/ets/"
+sed -i.bak 's|"sources": \[|&"./src/main/ets/Helper.ets", |' "$project/entry/build-profile.json5"
+rm "$project/entry/build-profile.json5.bak"
 python3 - "$main/ets/entryability/EntryAbility.ets" <<'P'
 import sys
 s = open(sys.argv[1]).read()

@@ -14,3 +14,6 @@ cc = "1"
 
 [dependencies]
 nativescript-napi = { path = "../../napi", features = ["compat"] }
+
+[dev-dependencies]
+tungstenite = "0.24"

@@ -39,7 +39,7 @@ napi_status runPendingFinalizers(napi_env env) noexcept {
 } // namespace hermes::node_api
 CPP
     mkdir -p "$SRC/API/hermes_ns"
-    cp "$HERMES_DIR"/csrc/{CMakeLists.txt,hermes_jsr.cpp} "$SRC/API/hermes_ns/"
+    cp "$HERMES_DIR"/csrc/* "$SRC/API/hermes_ns/"
     grep -q hermes_ns "$SRC/API/CMakeLists.txt" || echo 'add_subdirectory(hermes_ns)' >> "$SRC/API/CMakeLists.txt"
 }
 

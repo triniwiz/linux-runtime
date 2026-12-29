@@ -13,15 +13,14 @@
 
 use crate::js::*;
 use crate::modules::{load_addon, require_cjs, Load, Pump, CJS_IMPORT};
-use crate::state::{current, state, State};
+use crate::state::{state, State};
 use crate::sys::*;
+use nativescript_core::net::{fetch_text, set_dev_boot_complete};
 use nativescript_core::resolve::{
-    app_url_to_path, check_remote, configure_loader, dir_of, file_url_to_path, format_of, is_url,
+    app_url_to_path, configure_loader, dir_of, file_url_to_path, format_of, is_url,
     is_volatile, path_to_file_url, read_source, require_dir, resolve, Format, Kind,
 };
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, TryRecvError};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
@@ -173,7 +172,7 @@ fn load(st: &State, key: &str) -> Load<napi_value> {
     let kind = match format_of(path) {
         Format::Esm => {
             let source = if is_url(path) {
-                fetch(key)?
+                fetch_text(Some(&st.main_loop), key)?
             } else {
                 read_source(path)?
             };
@@ -211,56 +210,6 @@ fn load(st: &State, key: &str) -> Load<napi_value> {
     };
     js.set(out, "kind", js.string(kind));
     Ok(out)
-}
-
-static DEV_BOOT_COMPLETE: AtomicBool = AtomicBool::new(false);
-
-thread_local! {
-    static PUMPING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Until dev boot completes, fetches off-thread and keeps the loop running meanwhile.
-fn fetch(url: &str) -> Result<String, String> {
-    let st = current().filter(|_| !DEV_BOOT_COMPLETE.load(Ordering::Relaxed) && !PUMPING.get());
-    let Some(st) = st else {
-        return get(url);
-    };
-    let main_loop = st.main_loop.clone();
-    let (tx, rx) = channel();
-    let owned = url.to_owned();
-    std::thread::spawn(move || {
-        let _ = tx.send(get(&owned));
-        main_loop.wake();
-    });
-    PUMPING.set(true);
-    let result = loop {
-        match rx.try_recv() {
-            Ok(r) => break r,
-            Err(TryRecvError::Empty) => {
-                st.main_loop.iterate(true);
-            }
-            Err(TryRecvError::Disconnected) => break Err(format!("{url}: fetch failed")),
-        }
-    };
-    PUMPING.set(false);
-    result
-}
-
-/// Body of an HTTP module (dev servers, or remote modules a release app allows).
-fn get(url: &str) -> Result<String, String> {
-    use std::sync::OnceLock;
-    use std::time::Duration;
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(30))
-            .timeout_read(Duration::from_secs(120))
-            .build()
-    });
-    let response = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    // an https module may redirect to http
-    check_remote(response.get_url())?;
-    response.into_string().map_err(|e| format!("{url}: {e}"))
 }
 
 /// Resolves `spec` from the module `referrer` (a key), or the working directory.
@@ -333,7 +282,7 @@ unsafe extern "C" fn native_is_volatile(env: napi_env, info: napi_callback_info)
 unsafe extern "C" fn native_set_boot_complete(env: napi_env, info: napi_callback_info) -> napi_value {
     let js = Js(env);
     let (a, ..) = cb_args::<1>(env, info);
-    DEV_BOOT_COMPLETE.store(js.bool_of(a[0]), Ordering::Relaxed);
+    set_dev_boot_complete(js.bool_of(a[0]));
     null_mut()
 }
 

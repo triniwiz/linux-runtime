@@ -136,8 +136,9 @@ napi_status js_get_runtime_version(napi_env env, napi_value* version) {
 // unknown globals resolve through a classed object there instead (its callbacks
 // run only for names the global and its prototype lack).
 namespace {
-JSObjectRef lookup_has = nullptr;
-JSObjectRef lookup_get = nullptr;
+// one runtime per thread
+thread_local JSObjectRef lookup_has = nullptr;
+thread_local JSObjectRef lookup_get = nullptr;
 
 JSValueRef call_lookup(JSContextRef ctx, JSObjectRef fn, JSStringRef name, JSValueRef *exception) {
     JSValueRef arg = JSValueMakeString(ctx, name);
@@ -173,4 +174,25 @@ extern "C" napi_status js_set_global_lookup(napi_env env, napi_value has, napi_v
     JSObjectSetPrototype(ctx, lookup, JSObjectGetPrototype(ctx, proto));
     JSObjectSetPrototype(ctx, proto, lookup);
     return JSObjectGetPrototype(ctx, proto) == lookup ? napi_ok : napi_generic_failure;
+}
+
+// [linux port] JSContextRefPrivate.h's watchdog, which WebKitGTK may not export: it asks every
+// 100 ms of running script whether to stop
+extern "C" void js_watch_termination(napi_runtime runtime, const bool *terminated) {
+    using ShouldTerminate = bool (*)(JSContextRef, void *);
+    using SetLimit = void (*)(JSContextGroupRef, double, ShouldTerminate, void *);
+    static const auto set_limit = (SetLimit) dlsym(RTLD_DEFAULT, "JSContextGroupSetExecutionTimeLimit");
+    if (!set_limit) return;
+    set_limit(JSContextGetGroup((JSGlobalContextRef) runtime), 0.1, [](JSContextRef, void *flag) -> bool {
+        return __atomic_load_n((const bool *) flag, __ATOMIC_RELAXED);
+    }, (void *) terminated);
+}
+
+extern "C" void js_terminate(napi_runtime) {}
+
+extern "C" {
+int js_debugger_start(napi_env, napi_runtime, uint16_t, const void *) { return 0; }
+void *js_debugger_connect(napi_runtime, uint64_t) { return nullptr; }
+void js_debugger_receive(void *, const char *, size_t) {}
+void js_debugger_disconnect(void *) {}
 }

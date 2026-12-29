@@ -5,6 +5,7 @@ pub mod arkts;
 pub mod frames;
 mod jit;
 pub mod main_loop;
+pub mod uv;
 
 pub use addon::{addon_file, bind_addon};
 pub use jit::jitless;

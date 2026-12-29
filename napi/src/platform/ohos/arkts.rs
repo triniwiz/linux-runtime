@@ -5,7 +5,7 @@ use crate::js::*;
 use crate::state::{current, state, State};
 use crate::sys::*;
 use nativescript_core::platform::arkts::api::{kind, Deferred, Env, Info, Ref, Value};
-use nativescript_core::platform::arkts::{element_size, get, take_finalized, Ark, Bytes, View};
+use nativescript_core::platform::arkts::{element_size, get, set_app, worker, App, Ark, Bytes, View};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
@@ -54,7 +54,6 @@ struct Exported {
     is_class: bool,
 }
 
-/// This thread's bridge, on the app's main thread only.
 #[derive(Default)]
 pub struct Data {
     bridge: RefCell<Option<Rc<Bridge>>>,
@@ -76,7 +75,6 @@ pub struct Bridge {
     this: Cell<Value>,
     /// calls of ArkTS JS is waiting for
     depth: Cell<u32>,
-    kits: serde_json::Value,
 }
 
 impl std::ops::Deref for Bridge {
@@ -378,7 +376,7 @@ impl Bridge {
                 self.delete(reference);
             }
         }
-        let mut finalized = take_finalized();
+        let mut finalized = self.take_finalized();
         finalized.retain(|id| {
             let mut exported = self.exported.borrow_mut();
             // made again since
@@ -450,14 +448,9 @@ fn fail(js: Js, failure: Failure) {
     }
 }
 
-/// Connects the ArkTS environment of this thread.
-///
-/// # Safety
-/// `env` is this thread's ArkTS `napi_env`, inside a handle scope.
-pub unsafe fn attach(env: Env, module: &str, kits: serde_json::Value) -> Result<(), String> {
-    let st = current().ok_or("no runtime on this thread")?;
-    let bridge = Bridge {
-        ark: Ark::new(env, module)?,
+unsafe fn connect(st: &State, env: Env, app: &'static App) -> Result<Rc<Bridge>, String> {
+    let bridge = Rc::new(Bridge {
+        ark: Ark::new(env, app)?,
         hooks: st.platform.arkts.hooks.borrow().clone(),
         imported: Default::default(),
         exported: Default::default(),
@@ -466,10 +459,31 @@ pub unsafe fn attach(env: Env, module: &str, kits: serde_json::Value) -> Result<
         constructing: Default::default(),
         this: Cell::new(null_mut()),
         depth: Cell::new(0),
-        kits,
-    };
-    *st.platform.arkts.bridge.borrow_mut() = Some(Rc::new(bridge));
-    Ok(())
+    });
+    *st.platform.arkts.bridge.borrow_mut() = Some(bridge.clone());
+    Ok(bridge)
+}
+
+/// Connects the ArkTS environment of the app's main thread.
+///
+/// # Safety
+/// `env` is this thread's ArkTS `napi_env`, inside a handle scope.
+pub unsafe fn attach(env: Env, module: &str, kits: serde_json::Value) -> Result<(), String> {
+    let st = current().ok_or("no runtime on this thread")?;
+    connect(st, env, set_app(module, kits)?).map(drop)
+}
+
+/// This thread's bridge. A worker's is made on first use.
+fn bridge(st: &State) -> Result<Rc<Bridge>, String> {
+    if let Some(bridge) = bridge_of(st) {
+        return Ok(bridge);
+    }
+    #[cfg(feature = "engine")]
+    if st.host.parent.is_some() {
+        let (env, app) = worker::open()?;
+        return unsafe { connect(st, env, app) };
+    }
+    Err("ArkTS is only available in an app".into())
 }
 
 /// Passes a call of the ArkTS host on to JS (`emit` or `expose`, see arkts.js).
@@ -502,6 +516,7 @@ pub fn drain(st: &State) {
 
 pub fn shutdown(st: &State) {
     st.platform.arkts.bridge.take();
+    worker::close();
 }
 
 /// Runs `f`, which may call ArkTS, for a native function with up to `N` arguments.
@@ -512,15 +527,15 @@ unsafe fn with_bridge<const N: usize>(
 ) -> napi_value {
     let st = state(env);
     let (args, ..) = cb_args::<N>(env, info);
-    let result = match bridge_of(st) {
-        Some(bridge) => {
+    let result = match bridge(st) {
+        Ok(bridge) => {
             let _ark = bridge.scope();
             bridge.depth.set(bridge.depth.get() + 1);
             let result = f(st.js(), &bridge, args);
             bridge.depth.set(bridge.depth.get() - 1);
             result
         }
-        None => Err(Failure::Message("ArkTS is only available on the app's main thread".into())),
+        Err(e) => Err(Failure::Message(e)),
     };
     result.unwrap_or_else(|e| {
         fail(st.js(), e);
@@ -552,7 +567,7 @@ natives! {
     }
     /// arktsKit(name): JSON of `{ symbol: [module, export] }`, undefined for an unknown kit
     kit(js, ark, [name]) {
-        Ok(ark.kits.get(js.to_string(name)).map_or_else(|| js.undefined(), |kit| js.string(&kit.to_string())))
+        Ok(ark.app.kits.get(js.to_string(name)).map_or_else(|| js.undefined(), |kit| js.string(&kit.to_string())))
     }
     /// arktsHandle(value, f): calls `f(env, napi_value)` with Pointers for the native SDK's
     /// functions that take ArkTS values

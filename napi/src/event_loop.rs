@@ -29,6 +29,9 @@ impl Drop for Timer {
 pub fn report_pending(st: &State) {
     let js = st.js();
     if let Some(e) = js.take_exception() {
+        if st.terminated() {
+            return;
+        }
         // a Node-API host reports it (process 'uncaughtException')
         #[cfg(not(feature = "engine"))]
         unsafe {
@@ -43,7 +46,9 @@ pub fn report_pending(st: &State) {
                     js.clear_exception();
                 }
             }
-            eprintln!("Uncaught {}", js.describe(e));
+            let text = js.describe(e);
+            eprintln!("Uncaught {text}");
+            *st.host.last_error.borrow_mut() = Some(text);
         }
         st.uncaught.set(st.uncaught.get() + 1);
     }
@@ -51,6 +56,9 @@ pub fn report_pending(st: &State) {
 
 /// Runs `f` in a handle scope, then reports exceptions and runs pending jobs.
 pub fn with_js(st: &State, f: impl FnOnce(Js)) {
+    if st.terminated() {
+        return;
+    }
     let js = st.js();
     let mut scope = null_mut();
     unsafe { napi_open_handle_scope(js.0, &mut scope) };

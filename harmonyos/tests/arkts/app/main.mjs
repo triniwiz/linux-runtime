@@ -109,10 +109,11 @@ if (standin) test('modules', async () => {
   const require = createRequire(import.meta.url);
   equal(require('@kit.PerformanceAnalysisKit').hilog === hilog, true);
   equal(sample.loads().filter((n) => n.startsWith('@ohos.hi')), ['@ohos.hilog']);
-  equal(load('ets/Helper').greet('x'), 'hi x');
+  equal(load('@demo/greet').shout('x'), 'x!');
   equal(/no ArkTS module/.test(throws(() => require('@ohos.missing')).message), true);
   equal(await import('@kit.Nope').catch((e) => e.message), "Cannot find module '@kit.Nope'");
 });
+test('files of the app', () => equal(load('ets/Helper').greet('x'), 'hi x'));
 test('addons use our Node-API', async () => {
   const addon = createRequire(import.meta.url)('./addon.node');
   equal([addon.add(2, 3), addon.greet('app'), addon.callWith21((x) => x * 2)], [5, 'hello app', 42]);
@@ -249,7 +250,7 @@ if (!standin) test('ArkUI calls a FrameNode subclass', async () => {
   const box = new Box(host.uiContext);
   host.content.addFrameNode(box);
   await new Promise((r) => setTimeout(r, 300));
-  equal([...new Set(calls)], ['measure', 'layout', 'draw 300']);
+  equal([...new Set(calls)], ['measure', 'layout', `draw ${host.uiContext.px2vp(300)}`]);
   host.content.removeFrameNode(box);
   box.dispose();
 });
@@ -371,6 +372,29 @@ test('dispose releases', async () => {
 });
 if (globalThis.Intl) test('Intl has its data', () => {
   equal(new Intl.NumberFormat('de-DE').format(1234.5), '1.234,5');
+});
+test('workers have their own ArkTS', async () => {
+  const ask = (name) => new Promise((resolve, reject) => {
+    const worker = new Worker('./worker.mjs');
+    worker.onerror = (e) => reject(new Error(e.message));
+    worker.onmessage = ({ data }) => {
+      worker.terminate();
+      resolve(data);
+    };
+    worker.postMessage(name);
+  });
+  if (standin) {
+    const { message } = await ask('a').catch((e) => e);
+    equal(/creating an ArkTS environment for this worker failed/.test(message), true);
+    return;
+  }
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  // the system allows 64 environments: they have to go with their workers
+  for (let round = 0; round < 10; round++) {
+    for (const [i, reply] of (await Promise.all(names.map(ask))).entries()) {
+      equal(reply, { greeting: `hi ${names[i]}`, made: 'made one', waited: 'later', read: true, sum: 5 });
+    }
+  }
 });
 test('collected on both sides', async () => {
   const wait = () => new Promise((r) => setTimeout(r, 5));

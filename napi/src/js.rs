@@ -21,6 +21,8 @@ pub struct Thrown;
 
 pub type JsResult<T> = Result<T, Thrown>;
 
+pub type Callback = unsafe extern "C" fn(napi_env, napi_callback_info) -> napi_value;
+
 #[inline]
 pub fn ok(status: napi_status) -> JsResult<()> {
     if status == 0 {
@@ -412,9 +414,40 @@ pub unsafe fn cb_args<const N: usize>(
 }
 
 impl Js {
-    pub fn uint8array(self, bytes: &[u8]) -> napi_value {
+    pub fn copy_buffer(self, bytes: &[u8]) -> napi_value {
         let (buffer, data) = self.arraybuffer(bytes.len());
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+        if !bytes.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+        }
+        buffer
+    }
+    pub fn bytes_of(self, v: napi_value) -> Option<Vec<u8>> {
+        let (data, len) = self.buffer_of(v)?;
+        Some(match len {
+            0 => Vec::new(),
+            _ => unsafe { std::slice::from_raw_parts(data, len) }.to_vec(),
+        })
+    }
+    pub fn items(self, array: napi_value) -> Vec<napi_value> {
+        let mut len = 0;
+        if unsafe { napi_get_array_length(self.0, array, &mut len) } != 0 {
+            return Vec::new();
+        }
+        (0..len)
+            .map(|i| {
+                let mut v = self.undefined();
+                unsafe { napi_get_element(self.0, array, i, &mut v) };
+                v
+            })
+            .collect()
+    }
+    pub fn set_functions(self, object: napi_value, functions: &[(&str, Callback)]) {
+        for (name, callback) in functions {
+            self.set(object, name, self.function(name, Some(*callback), null_mut()));
+        }
+    }
+    pub fn uint8array(self, bytes: &[u8]) -> napi_value {
+        let buffer = self.copy_buffer(bytes);
         let mut v = null_mut();
         unsafe { napi_create_typedarray(self.0, 1, bytes.len(), buffer, 0, &mut v) };
         v

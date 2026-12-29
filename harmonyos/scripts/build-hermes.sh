@@ -22,7 +22,7 @@ hermes_source
 # C++ header the SDK doesn't have, only used by Intl
 perl -ni -e 'print unless /^#include <unicode\/uniset\.h>/' "$SRC/include/hermes/Platform/Unicode/icu.h"
 
-FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=OFF -DHERMES_ENABLE_INTL=OFF
+FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=ON -DHERMES_MEMORY_INSTRUMENTATION=OFF -DHERMES_ENABLE_INTL=OFF
     -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_BUILD_APPLE_FRAMEWORK=OFF)
 cmake -S "$SRC" -B "$WORK/host" "${FLAGS[@]}"
 cmake --build "$WORK/host" --target hermesc -j "$JOBS"

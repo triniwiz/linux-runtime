@@ -272,7 +272,7 @@ class NativeInfo {
 
     // [linux port] the keys are literals: made once
     static JSStringRef Key(const char* propertyKey) {
-        static std::unordered_map<const char*, JSStringRef> keys;
+        static thread_local std::unordered_map<const char*, JSStringRef> keys;
         JSStringRef& key = keys[propertyKey];
         if (key == nullptr) key = JSStringCreateWithUTF8CString(propertyKey);
         return key;

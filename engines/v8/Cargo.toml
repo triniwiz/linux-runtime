@@ -24,3 +24,6 @@ v8.workspace = true
 # Bundles ICU's data (~10.8 MB) into the runtime instead of taking it from
 # @nativescript/linux-icu (lib/libnativescript_icu.so) at startup.
 embed-icu = ["nativescript-core/embed-icu"]
+
+[dev-dependencies]
+tungstenite = "0.24"

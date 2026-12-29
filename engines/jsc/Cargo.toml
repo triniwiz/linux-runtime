@@ -15,3 +15,6 @@ cc = "1"
 [dependencies]
 nativescript-napi = { path = "../../napi", features = ["compat"] }
 nativescript-napi-buffer = { path = "../buffer" }
+
+[dev-dependencies]
+tungstenite = "0.24"

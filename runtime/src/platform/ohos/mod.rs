@@ -15,7 +15,6 @@ pub const SCRIPTS: &[(&str, &str)] = &[("nativescript:arkts", include_str!("../.
 
 /// A runtime's state of this platform.
 pub struct Data {
-    /// the app's main thread only
     pub arkts: RefCell<Option<Rc<arkts::Bridge>>>,
 }
 
@@ -41,7 +40,9 @@ pub fn drain(st: &State) {
     arkts::drain(st);
 }
 
-pub fn shutdown(_st: &State) {}
+pub fn shutdown(st: &State) {
+    arkts::shutdown(st);
+}
 
 impl Runtime {
     /// Connects the ArkTS environment of this thread. `module` is `bundle/module` of the app and
@@ -53,7 +54,7 @@ impl Runtime {
         v8::scope!(let scope, &mut **self.isolate);
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
-        let bridge = arkts::Bridge::new(scope, env, module, kits)?;
+        let bridge = arkts::Bridge::new(scope, env, nativescript_core::platform::arkts::set_app(module, kits)?)?;
         *self.state.platform.arkts.borrow_mut() = Some(Rc::new(bridge));
         Ok(())
     }

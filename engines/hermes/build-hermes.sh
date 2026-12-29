@@ -30,7 +30,7 @@ hermes_source
 BUILD="$WORK/build-$ARCH"
 # PIC: ns-linux is PIE, and not every toolchain (manylinux's gcc-toolset) defaults to it
 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DHERMES_ENABLE_DEBUGGER=OFF -DHERMES_ENABLE_INTL=OFF \
+    -DHERMES_ENABLE_DEBUGGER=ON -DHERMES_MEMORY_INSTRUMENTATION=OFF -DHERMES_ENABLE_INTL=OFF \
     -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_BUILD_APPLE_FRAMEWORK=OFF "${ICU_ARGS[@]}"
 cmake --build "$BUILD" --target hermes_ns hermesc -j "$JOBS"
 

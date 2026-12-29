@@ -116,6 +116,9 @@ api! {
     take_exception = "napi_get_and_clear_last_exception" (*mut Value);
     load_module = "napi_load_module_with_info" (*const c_char, *const c_char, *mut Value);
     get_uv_loop = "napi_get_uv_event_loop" (*mut *mut c_void);
+    run_event_loop = "napi_run_event_loop" (c_int);
+    create_runtime = "napi_create_ark_runtime" ();
+    destroy_runtime = "napi_destroy_ark_runtime" ();
 }
 
 pub fn api() -> Result<&'static Api, String> {

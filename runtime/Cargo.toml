@@ -7,14 +7,15 @@ license.workspace = true
 
 [dependencies]
 nativescript-metadata.workspace = true
-nativescript-core.workspace = true
+nativescript-core = { workspace = true, features = ["net"] }
 v8.workspace = true
 libffi.workspace = true
 libc.workspace = true
 serde_json = "1"
 url = "2"
-ureq = "2"
-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+tungstenite = "0.24"
 
 [features]
 # Bundles ICU's data (~10.8 MB) into the runtime instead of taking it from

@@ -37,7 +37,7 @@ pub fn install(js: Js, natives: napi_value) {
 }
 
 /// After the runtime is set up.
-pub fn started() {}
+pub fn started(_: &State) {}
 
 /// Whether something keeps the loop alive.
 pub fn alive(st: &State) -> bool {
@@ -47,6 +47,10 @@ pub fn alive(st: &State) -> bool {
 /// Work to do after each checkpoint.
 pub fn drain(st: &State) {
     arkts::drain(st);
+}
+
+pub fn stop(st: &State) {
+    st.platform.frames.cancel();
 }
 
 pub fn shutdown(st: &State) {

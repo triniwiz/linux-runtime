@@ -29,7 +29,11 @@ ES modules run through `napi/src/esm.rs` (oxc's module runner transform): none o
 expose a module loader. HTTP modules, `ns:module` and `import()` from CommonJS go through the
 same runner.
 
-`FinalizationRegistry` callbacks don't run on `jsc`.
+`--inspect[-brk][=port]` works on `hermes`, and on `jsvm`, which serves DevTools itself; the others
+have no debugger behind Node-API. Hermes shows ES modules as they run, after that transform.
+
+`FinalizationRegistry` callbacks don't run on `jsc`. Workers need nothing from the engine but
+`js_watch_termination` and `js_terminate`, which stop a running script everywhere but on `jsvm`.
 
 ## HarmonyOS
 
@@ -47,6 +51,8 @@ These are command line programs. For apps, `harmonyos/scripts/build-library.sh <
 - `jsc` isn't available.
 - `v8` runs jitless where the system refuses executable memory, like the V8 runtime. For `jsvm` that is
   the system's decision.
-- `hermes` uses the system's `libicu.so`, has no `Intl` and no inspector.
+- `hermes` uses the system's `libicu.so`, and has no `Intl`.
 - `jsvm` is only tested against `harmonyos/tests/jsvm`, which implements JSVM-API with `engines/v8`: the
-  SDK's `libjsvm.so` is a stub. Unhandled rejections are only reported from API 18, when JSVM-API got a hook.
+  SDK's `libjsvm.so` is a stub. Its
+  inspector is untested, as the stand-in has none. Unhandled rejections are only reported from API 18,
+  when JSVM-API got a hook.

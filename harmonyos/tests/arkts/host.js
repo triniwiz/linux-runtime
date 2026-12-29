@@ -8,12 +8,13 @@ const loads = [];
 const modules = {
   '@ohos.window': { default: { getLastWindow: () => 'window' }, extra: 7 },
   '@ohos.hilog': { info: (...a) => a.length },
-  'ets/Helper': { greet: (n) => `hi ${n}` },
+  'entry/src/main/ets/Helper': { greet: (n) => `hi ${n}` },
+  '@demo/greet': { shout: (s) => `${s}!` },
 };
 global.loadArkTS = (name, info) => {
   loads.push(name);
   if (!(name in modules)) return undefined;
-  if (name === 'ets/Helper') assert.equal(info, 'com.example.app/entry');
+  if (!name.startsWith('@ohos')) assert.equal(info, 'com.example.app/entry');
   return modules[name];
 };
 sample.loads = () => [...loads];

@@ -12,7 +12,7 @@ use crate::event_loop;
 use crate::state::{state, State};
 use nativescript_core::platform::arkts::api::*;
 pub(crate) use nativescript_core::platform::arkts::get;
-use nativescript_core::platform::arkts::{take_finalized, Ark, Bytes, Received, View};
+use nativescript_core::platform::arkts::{worker, App, Ark, Bytes, Received, View};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -66,7 +66,6 @@ pub struct Bridge {
     wrapper_key: v8::Global<v8::Private>,
     /// on functions passed to ArkTS: their id in `exported`
     export_key: v8::Global<v8::Private>,
-    pub(crate) kits: serde_json::Value,
 }
 
 struct Imported {
@@ -95,8 +94,8 @@ impl std::ops::Deref for Bridge {
 impl Bridge {
     /// # Safety
     /// `env` is the ArkTS environment of this thread, inside a handle scope.
-    pub unsafe fn new(scope: &mut v8::PinScope, env: Env, module: &str, kits: serde_json::Value) -> Result<Self, String> {
-        let ark = Ark::new(env, module)?;
+    pub unsafe fn new(scope: &mut v8::PinScope, env: Env, app: &'static App) -> Result<Self, String> {
+        let ark = Ark::new(env, app)?;
         let object_template = object::template(scope);
         let instance_template = extend::template(scope);
         let key = |name: &str| {
@@ -115,7 +114,6 @@ impl Bridge {
             constructing: Default::default(),
             wrapper_key,
             export_key,
-            kits,
         })
     }
 
@@ -165,7 +163,7 @@ impl Bridge {
                 self.delete(i.value);
             }
         }
-        for id in take_finalized() {
+        for id in self.take_finalized() {
             let removed = self.exported.borrow_mut().remove(&id);
             if let Some(e) = removed {
                 self.delete(e.reference);
@@ -296,16 +294,32 @@ pub(crate) fn fail(scope: &mut v8::PinScope, failure: Failure) {
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
 type Rv<'s> = v8::ReturnValue<'s, v8::Value>;
 
+/// This thread's bridge. A worker's is made on first use.
+fn bridge(scope: &mut v8::PinScope) -> Result<Rc<Bridge>, String> {
+    let st = state(scope);
+    if let Some(bridge) = &*st.platform.arkts.borrow() {
+        return Ok(bridge.clone());
+    }
+    if st.parent.borrow().is_none() {
+        return Err("ArkTS is only available in an app".into());
+    }
+    let (env, app) = worker::open()?;
+    let bridge = Rc::new(unsafe { Bridge::new(scope, env, app) }?);
+    *st.platform.arkts.borrow_mut() = Some(bridge.clone());
+    Ok(bridge)
+}
+
+pub fn shutdown(st: &State) {
+    st.platform.arkts.take();
+    worker::close();
+}
+
 fn with_bridge<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     mut rv: Rv<'s>,
     f: impl FnOnce(&mut v8::PinScope<'s, '_>, &Bridge) -> Outcome<v8::Local<'s, v8::Value>>,
 ) {
-    let bridge = state(scope).platform.arkts.borrow().clone();
-    let result = match bridge {
-        Some(bridge) => f(scope, &bridge),
-        None => Err(Failure::Message("ArkTS is only available on the app's main thread".into())),
-    };
+    let result = bridge(scope).map_err(Failure::Message).and_then(|bridge| f(scope, &bridge));
     match result {
         Ok(v) => rv.set(v),
         Err(e) => fail(scope, e),
@@ -321,7 +335,7 @@ fn load<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, rv: Rv<'s>) {
 fn kit<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, rv: Rv<'s>) {
     let name = args.get(0).to_rust_string_lossy(scope);
     with_bridge(scope, rv, |scope, bridge| {
-        Ok(match bridge.kits.get(&name) {
+        Ok(match bridge.app.kits.get(&name) {
             Some(kit) => v8::String::new(scope, &kit.to_string()).unwrap().into(),
             None => v8::undefined(scope).into(),
         })

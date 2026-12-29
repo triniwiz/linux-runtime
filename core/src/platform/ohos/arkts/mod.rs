@@ -2,12 +2,13 @@
 //! runtimes share: everything that doesn't depend on their JS engine.
 
 pub mod api;
+pub mod worker;
 
 use api::*;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void, CStr, CString};
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Calls a Node-API function returning its out parameter.
 #[macro_export]
@@ -23,17 +24,36 @@ pub use crate::ark_get as get;
 /// Symbols both engines have, by their names on `Symbol`.
 pub const SYMBOLS: [&CStr; 3] = [c"iterator", c"asyncIterator", c"toPrimitive"];
 
+pub struct App {
+    module: CString,
+    pub kits: serde_json::Value,
+}
+
+static APP: OnceLock<App> = OnceLock::new();
+
+pub fn app() -> Option<&'static App> {
+    APP.get()
+}
+
+pub fn set_app(module: &str, kits: serde_json::Value) -> Result<&'static App, String> {
+    let module = CString::new(module).map_err(|_| "bad module name")?;
+    Ok(APP.get_or_init(|| App { module, kits }))
+}
+
 pub struct Ark {
     pub api: &'static Api,
     pub env: Env,
-    /// `bundle/module`, where the app's own ArkTS modules are
-    module: CString,
+    pub app: &'static App,
     /// ArkTS WeakMap from objects to their ids: negative for functions we made
     ids: Ref,
     ids_get: Ref,
     ids_set: Ref,
     next_id: Cell<u64>,
+    finalized: Finalized,
 }
+
+/// Functions we made which ArkTS collected, released outside its GC.
+type Finalized = Arc<Mutex<Vec<u64>>>;
 
 /// What ArkTS called a function with.
 pub struct Received {
@@ -54,29 +74,24 @@ impl Drop for Scope<'_> {
     }
 }
 
-/// Functions we made which ArkTS collected, released on the JS thread.
-static FINALIZED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-
-unsafe extern "C" fn finalized(_: Env, data: *mut c_void, _: *mut c_void) {
-    FINALIZED.lock().unwrap().push(data as u64);
-}
-
-pub fn take_finalized() -> Vec<u64> {
-    std::mem::take(&mut *FINALIZED.lock().unwrap())
+unsafe extern "C" fn finalized(_: Env, id: *mut c_void, ids: *mut c_void) {
+    let ids: Finalized = Arc::from_raw(ids as *const _);
+    ids.lock().unwrap().push(id as u64);
 }
 
 impl Ark {
     /// # Safety
     /// `env` is the ArkTS environment of this thread, inside a handle scope.
-    pub unsafe fn new(env: Env, module: &str) -> Result<Self, String> {
+    pub unsafe fn new(env: Env, app: &'static App) -> Result<Self, String> {
         let mut ark = Ark {
             api: api()?,
             env,
-            module: CString::new(module).map_err(|_| "bad module name")?,
+            app,
             ids: null_mut(),
             ids_get: null_mut(),
             ids_set: null_mut(),
             next_id: Cell::new(1),
+            finalized: Default::default(),
         };
         let weak_map = get!(ark, get_global()).and_then(|g| ark.named(g, c"WeakMap"));
         let ids = weak_map.and_then(|m| get!(ark, new_instance(m, 0, null_mut())));
@@ -86,6 +101,10 @@ impl Ark {
         ark.ids = get!(ark, create_reference(ids, 1)).unwrap_or(null_mut());
         (ark.ids_get, ark.ids_set) = (get, set);
         Ok(ark)
+    }
+
+    pub fn take_finalized(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.finalized.lock().unwrap())
     }
 
     pub fn scope(&self) -> Scope<'_> {
@@ -140,11 +159,17 @@ impl Ark {
         }
     }
 
-    /// Exports of a module: `@ohos.*` from the system, else a file of the app. None if there's
-    /// no such module, or with an exception.
+    /// Exports of a module: `@ohos.*` from the system, `ets/*` files of the app, else a package.
+    /// None if there's no such module, or with an exception.
     pub fn load(&self, name: &str) -> Option<Value> {
-        let path = CString::new(name).ok()?;
-        let info = if name.starts_with('@') { std::ptr::null() } else { self.module.as_ptr() };
+        let system = name.starts_with('@') && !name.contains('/');
+        let info = if system { std::ptr::null() } else { self.app.module.as_ptr() };
+        let path = if name.starts_with("ets/") {
+            let module = self.app.module.to_str().ok()?.rsplit('/').next()?;
+            CString::new(format!("{module}/src/main/{name}")).ok()?
+        } else {
+            CString::new(name).ok()?
+        };
         let exports = unsafe { get!(self, load_module(path.as_ptr(), info)) };
         exports.filter(|v| !v.is_null() && self.kind(*v) != kind::UNDEFINED)
     }
@@ -166,7 +191,8 @@ impl Ark {
         let data = id as usize as *mut c_void;
         unsafe {
             let function = get!(self, create_function(c"nativescript".as_ptr(), usize::MAX, callback, data))?;
-            (self.api.add_finalizer)(self.env, function, data, finalized, null_mut(), null_mut());
+            let ids = Arc::into_raw(self.finalized.clone()) as *mut c_void;
+            (self.api.add_finalizer)(self.env, function, data, finalized, ids, null_mut());
             let reference = get!(self, create_reference(function, 0)).unwrap_or(null_mut());
             Some((function, reference))
         }
