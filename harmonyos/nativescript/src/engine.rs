@@ -58,6 +58,13 @@ pub unsafe fn attach(runtime: &mut Runtime, env: Env, module: &str, kits: serde_
     }
 }
 
+pub fn cache_code(runtime: &mut Runtime, dir: std::path::PathBuf) {
+    #[cfg(feature = "v8")]
+    runtime.cache_code(dir);
+    #[cfg(not(feature = "v8"))]
+    let _ = (runtime, dir);
+}
+
 pub fn inspect(runtime: &mut Runtime, port: u16) -> Result<(), String> {
     runtime.start_inspector(port, false, "NativeScript")
 }

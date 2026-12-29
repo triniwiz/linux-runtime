@@ -7,6 +7,8 @@ export interface StartOptions {
   metadata?: string;
   /** Working directory. */
   home?: string;
+  /** Where V8 keeps the bytecode of the app's scripts between launches. */
+  cache?: string;
   /** Port for Chrome DevTools. */
   inspect?: string;
   /** Values for `host` of `ns:arkts`, there before the app runs. */

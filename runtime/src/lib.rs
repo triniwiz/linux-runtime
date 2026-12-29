@@ -2,6 +2,7 @@
 //! from the metadata generator's output.
 
 mod app_bundle;
+mod code_cache;
 mod event_loop;
 mod fast;
 mod ffi;
@@ -214,6 +215,11 @@ impl Runtime {
             inspector::wait_for_debugger(&self.state);
         }
         Ok(())
+    }
+
+    /// Keeps the bytecode of the app's scripts in `dir`, for the next launch.
+    pub fn cache_code(&mut self, dir: std::path::PathBuf) {
+        let _ = self.state.code_cache.set(code_cache::CodeCache::new(dir));
     }
 
     /// Files of the modules loaded so far (to watch for changes).

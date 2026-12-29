@@ -18,6 +18,7 @@ export default class EntryAbility extends UIAbility {
         module: `${info.name}/${this.context.currentHapModuleInfo.name}`,
         metadata: `${packaged}/metadata.bin`,
         home: this.context.filesDir,
+        cache: debug ? undefined : `${this.context.cacheDir}/code`,
         inspect: debug ? '9229' : undefined,
         host: host,
       });

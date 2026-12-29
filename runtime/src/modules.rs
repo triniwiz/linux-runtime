@@ -95,8 +95,7 @@ pub fn load<'s>(
                     kits = kit_imports(&source.to_rust_string_lossy(scope));
                 }
                 let origin = origin(scope, path, true);
-                let mut source = v8::script_compiler::Source::new(source, Some(&origin));
-                v8::script_compiler::compile_module(scope, &mut source).ok_or(None)?
+                crate::code_cache::compile_module(scope, st, path, source, &origin).ok_or(None)?
             }
             Format::Json => {
                 let text = source(scope, path)?;
@@ -466,18 +465,9 @@ pub fn require_cjs<'s>(
     let outcome = (|| -> Load<()> {
         let source = source(scope, path)?;
         let origin = origin(scope, path, false);
-        let mut source = v8::script_compiler::Source::new(source, Some(&origin));
         let params =
             ["exports", "require", "module", "__filename", "__dirname"].map(|p| str(scope, p));
-        let function = v8::script_compiler::compile_function(
-            scope,
-            &mut source,
-            &params,
-            &[],
-            v8::script_compiler::CompileOptions::NoCompileOptions,
-            v8::script_compiler::NoCacheReason::NoReason,
-        )
-        .ok_or(None)?;
+        let function = crate::code_cache::compile_function(scope, st, path, source, &origin, &params).ok_or(None)?;
         let require = require_function(scope, &dir_of(path)).ok_or(None)?;
         function
             .call(

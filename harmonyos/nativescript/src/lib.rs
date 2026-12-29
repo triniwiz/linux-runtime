@@ -72,7 +72,7 @@ fn option(env: Env, options: Value, name: &CStr) -> Option<String> {
     text(env, value)
 }
 
-/// start({ app, module, metadata?, home?, inspect?, host? }): runs the app folder `app`. `module`
+/// start({ app, module, metadata?, home?, cache?, inspect?, host? }): runs the app folder `app`. `module`
 /// is `bundle/module`, `host` the first values of `ns:arkts`'s `host`.
 unsafe extern "C" fn start(env: Env, info: Info) -> Value {
     if RUNTIME.with_borrow(Option::is_some) {
@@ -98,6 +98,9 @@ unsafe fn launch(env: Env, options: Value) -> Result<(), String> {
     }
     let metadata = option(c"metadata").map_or_else(|| app.join("metadata.bin"), PathBuf::from);
     let mut runtime = engine::create(bundle::load_metadata(&[metadata])?, &config::v8_flags(Some(&app)))?;
+    if let Some(cache) = option(c"cache") {
+        engine::cache_code(&mut runtime, cache.into());
+    }
     runtime.set_argv(&["nativescript".into(), app.to_string_lossy().into_owned()]);
     let kits = serde_json::from_str(KITS).map_err(|e| e.to_string())?;
     engine::attach(&mut runtime, env, &module, kits)?;

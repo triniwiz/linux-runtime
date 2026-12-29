@@ -52,6 +52,9 @@ The HAP is unsigned. To install it, open `template/` in DevEco Studio and set up
 app's JavaScript is in `template/entry/src/main/resources/resfile/app`. Debug builds run
 `<filesDir>/app` instead when it exists.
 
+On V8, release builds keep the bytecode of the app's scripts in `<cacheDir>/code`, written a few
+seconds after the first launch, so later ones start faster.
+
 ### Engines
 
 `NS_ENGINE` picks the JavaScript engine of the app, and `scripts/build-library.sh <engine>` builds
