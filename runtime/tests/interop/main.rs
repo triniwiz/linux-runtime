@@ -43,6 +43,7 @@ fn fast_paths_match_the_v8_layout() {
     assert!(rt.fast_paths(), "the V8 value layout probe failed: update runtime/src/tagged.rs");
 }
 
+// HarmonyOS's x86_64 libc computes this for another format
 #[cfg(not(all(target_arch = "x86_64", target_env = "ohos")))]
 #[test]
 fn long_double() {

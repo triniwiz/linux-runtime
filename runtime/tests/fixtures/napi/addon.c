@@ -10,7 +10,7 @@
     return NULL;                                          \
   }
 
-static int finalized = 0;
+static _Thread_local int finalized = 0;
 static char shared[16] = "zero-copy";
 
 static napi_value Add(napi_env env, napi_callback_info info) {
@@ -59,8 +59,8 @@ static void CounterFinalize(napi_env env, void* data, void* hint) {
 }
 
 static const napi_type_tag counter_tag = {0x9c1d6a5e3f2b4c71ULL, 0x8e0f7a6b5c4d3e2fULL};
-static napi_ref counter_ctor = NULL;
-static int from_factory = 0;
+static _Thread_local napi_ref counter_ctor = NULL;
+static _Thread_local int from_factory = 0;
 
 static napi_value CounterNew(napi_env env, napi_callback_info info) {
   napi_value self;
@@ -269,7 +269,7 @@ static napi_value FromThread(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
-static napi_ref stored = NULL;
+static _Thread_local napi_ref stored = NULL;
 
 static napi_value Store(napi_env env, napi_callback_info info) {
   size_t argc = 1;

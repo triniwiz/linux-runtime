@@ -43,7 +43,7 @@ Needs macOS, DevEco Studio, Rust with the `aarch64-unknown-linux-ohos` target, C
 `RUSTUP_TOOLCHAIN` picks another version of Rust than the one in `scripts/env.sh`.
 
 `NS_ARCH=x86_64` builds for DevEco Studio's emulator on Intel and AMD computers, with Rust's
-`x86_64-unknown-linux-ohos` target. C functions with `long double` in their signature aren't available there.
+`x86_64-unknown-linux-ohos` target.
 
 ```sh
 harmonyos/scripts/generate-metadata.sh    # once per SDK

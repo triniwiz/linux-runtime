@@ -420,10 +420,6 @@ impl Native {
             Type::ULong | Type::ULongLong => F::u64(),
             Type::Float => F::f32(),
             Type::Double => F::f64(),
-            // binary128 in a vector register, which libffi can't pass
-            Type::LongDouble if cfg!(all(target_arch = "x86_64", target_env = "ohos")) => {
-                return Err("long double isn't supported by calls on x86_64".into())
-            }
             Type::LongDouble => F::longdouble(),
             // C arrays decay to pointers when passed to functions
             Type::ConstantArray(..) => F::pointer(),

@@ -454,3 +454,35 @@ unsafe fn call_registers(
         unreachable!()
     }
 }
+
+#[cfg(all(test, target_arch = "x86_64", target_env = "ohos"))]
+mod tests {
+    use super::*;
+    use crate::longdouble;
+
+    std::arch::global_asm!(
+        "ns_test_second:",
+        "movaps %xmm1, %xmm0",
+        "ret",
+        options(att_syntax)
+    );
+    extern "C" {
+        fn ns_test_second();
+    }
+
+    #[test]
+    fn long_double_in_vector_registers() {
+        let native = Native::new(Default::default());
+        let record = Type::AnonymousStruct(vec![("value".into(), Type::LongDouble)], None);
+        for ty in [Type::LongDouble, record] {
+            let signature = vec![ty.clone(), Type::LongDouble, ty];
+            let desc = CallDesc::new(&native, "second", ns_test_second as usize, signature, false)
+                .unwrap();
+            let mut args = [longdouble::to_bytes(1.5), longdouble::to_bytes(2.25)];
+            let mut argv = args.each_mut().map(|a| a.as_mut_ptr() as *mut c_void);
+            let mut ret = [0u8; 16];
+            unsafe { desc.call(desc.cif().unwrap(), &mut argv, ret.as_mut_ptr()) };
+            assert_eq!(longdouble::from_bytes(&ret), 2.25);
+        }
+    }
+}
