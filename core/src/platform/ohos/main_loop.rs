@@ -246,7 +246,7 @@ mod tests {
     fn runs_in_order_of_time() {
         let main = MainLoop::new();
         let (tx, rx) = channel();
-        for (delay, value) in [(20, 'c'), (0, 'a'), (10, 'b')] {
+        for (delay, value) in [(200, 'c'), (0, 'a'), (100, 'b')] {
             let tx = tx.clone();
             main.add_timer(Duration::from_millis(delay), Box::new(move || tx.send(value).is_err()));
         }

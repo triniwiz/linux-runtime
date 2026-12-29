@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds an unsigned HAP of a project made from template/. NS_ENGINE picks the engine, see build-library.sh.
+# Builds an unsigned HAP of a project made from template/. NS_ENGINE picks the engine, see build-library.sh, and NS_ARCH=x86_64 the architecture.
 # Usage: harmonyos/scripts/build-hap.sh [project] [debug|release]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -9,11 +9,14 @@ source harmonyos/scripts/env.sh
 engine="${NS_ENGINE:-v8}"
 harmonyos/scripts/build-library.sh "$engine"
 
-libs="$project/entry/libs/arm64-v8a"
+arch=arm64 abi=arm64-v8a library="target/library/$engine"
+[ "$NS_ARCH" = aarch64 ] || { arch=x64 abi="$NS_ARCH" library="$library/$NS_ARCH"; }
+libs="$project/entry/libs/$abi"
+rm -rf "$project"/entry/libs/{arm64-v8a,x86_64}/libnativescript{,_icu}.so
 mkdir -p "$libs"
-cp "target/library/$engine/libnativescript.so" "$libs/"
-[ -f target/icu/arm64/libnativescript_icu.so ] || scripts/build-icu.sh target/icu arm64
-cp target/icu/arm64/libnativescript_icu.so "$libs/"
+cp "$library/libnativescript.so" "$libs/"
+[ -f "target/icu/$arch/libnativescript_icu.so" ] || scripts/build-icu.sh target/icu "$arch"
+cp "target/icu/$arch/libnativescript_icu.so" "$libs/"
 [ -f "target/metadata/$NS_ARCH/metadata.bin" ] || harmonyos/scripts/generate-metadata.sh "$NS_ARCH"
 cp "target/metadata/$NS_ARCH/metadata.bin" "$project/entry/src/main/resources/resfile/"
 

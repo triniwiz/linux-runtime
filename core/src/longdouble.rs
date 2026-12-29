@@ -1,5 +1,7 @@
 //! `long double` <-> `f64` conversions. x86_64 uses the x87 80-bit extended
-//! format (stored in 16 bytes), aarch64 uses IEEE binary128.
+//! format (stored in 16 bytes), aarch64 and HarmonyOS's x86_64 IEEE binary128.
+
+const X87: bool = cfg!(any(target_arch = "x86_64", target_arch = "x86")) && !cfg!(target_env = "ohos");
 
 enum Parts {
     Zero(bool),
@@ -51,7 +53,7 @@ fn scale(mant: u64, exp: i32, neg: bool) -> f64 {
 
 pub fn to_bytes(v: f64) -> [u8; 16] {
     let mut out = [0u8; 16];
-    if cfg!(target_arch = "x86_64") || cfg!(target_arch = "x86") {
+    if X87 {
         let (mant, se): (u64, u16) = match decompose(v) {
             Parts::Zero(neg) => (0, (neg as u16) << 15),
             Parts::Inf(neg) => (1 << 63, ((neg as u16) << 15) | 0x7fff),
@@ -76,7 +78,7 @@ pub fn to_bytes(v: f64) -> [u8; 16] {
 }
 
 pub fn from_bytes(b: &[u8; 16]) -> f64 {
-    if cfg!(target_arch = "x86_64") || cfg!(target_arch = "x86") {
+    if X87 {
         let mant = u64::from_le_bytes(b[..8].try_into().unwrap());
         let se = u16::from_le_bytes([b[8], b[9]]);
         let neg = se >> 15 == 1;
@@ -149,7 +151,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(target_env = "ohos")))]
     #[test]
     fn matches_x87_encoding() {
         // 1.5L as x87: mantissa 0xC000000000000000, exponent 0x3FFF

@@ -42,6 +42,9 @@ Needs macOS, DevEco Studio, Rust with the `aarch64-unknown-linux-ohos` target, C
 (for the metadata generator). Run the scripts from the root of the repository.
 `RUSTUP_TOOLCHAIN` picks another version of Rust than the one in `scripts/env.sh`.
 
+`NS_ARCH=x86_64` builds for DevEco Studio's emulator on Intel and AMD computers, with Rust's
+`x86_64-unknown-linux-ohos` target. C functions with `long double` in their signature aren't available there.
+
 ```sh
 harmonyos/scripts/generate-metadata.sh    # once per SDK
 harmonyos/scripts/generate-kits.py        # once per SDK: nativescript/kits.json
@@ -129,7 +132,7 @@ and there is no WebAssembly. `NS_JITLESS=1` or `0` overrides the check.
 ## npm packages
 
 `scripts/pack-npm.sh [version]` builds the packages the NativeScript CLI installs into `dist/npm/`,
-one per engine and one with ICU's data. `PACKAGES="v8 icu"` picks some. They have this computer's metadata
+one per engine and one with ICU's data, for arm64 and x86_64. `PACKAGES="v8 icu"` and `ARCHES=arm64` pick some. They have this computer's metadata
 tools; `NS_HOST_TOOLS` adds folders with those of others (`linux-x64`, `darwin-x64`, `win32-x64`). `scripts/build-windows-tools.sh`
 builds the Windows ones into `target/host-tools`, with Docker.
 
@@ -139,6 +142,7 @@ With Docker running:
 
 ```sh
 harmonyos/scripts/test.sh                                    # Rust and conformance tests
+NS_ARCH=x86_64 harmonyos/scripts/test.sh                     # the same on x86_64
 PRELOAD=target/arkts/libnojit.so harmonyos/scripts/test.sh   # the same without executable memory
 harmonyos/tests/arkts/run.sh                                 # ArkTS bridge on each engine, with Node in place of ArkTS
 ```
