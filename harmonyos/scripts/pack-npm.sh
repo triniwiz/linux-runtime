@@ -3,18 +3,23 @@
 # Usage: harmonyos/scripts/pack-npm.sh [version]
 #   PACKAGES="v8 hermes quickjs jsvm icu"  which ones, default all
 #   NS_METADATA_GENERATOR=<file>           default metadata-generator/build/bin/metadata-generator
+#   ARCHES="arm64 x64"                     devices' architectures, default both
 #   NS_HOST_TOOLS=<dir>                    <platform>-<arch> folders like framework/tools', from other computers
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version="${1:-$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)}"
 generator="${NS_METADATA_GENERATOR:-metadata-generator/build/bin/metadata-generator}"
-metadata=target/metadata/aarch64
+arches="${ARCHES-arm64 x64}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 host="$(node -p '`${process.platform}-${process.arch}`')"
 [ -x "$generator" ] || { echo "No metadata generator at $generator" >&2; exit 1; }
 
-[ -f "$metadata/metadata.bin" ] || NS_METADATA_GENERATOR="$generator" harmonyos/scripts/generate-metadata.sh aarch64
+sdk_arch() { case "$1" in arm64) echo aarch64 ;; x64) echo x86_64 ;; *) echo "Unknown architecture $1" >&2; exit 1 ;; esac; }
+for arch in $arches; do
+  sdk="$(sdk_arch "$arch")"
+  [ -f "target/metadata/$sdk/metadata.bin" ] || NS_METADATA_GENERATOR="$generator" harmonyos/scripts/generate-metadata.sh "$sdk"
+done
 (source harmonyos/scripts/env.sh && unset CARGO_BUILD_TARGET &&
   MACOSX_DEPLOYMENT_TARGET=13.0 RUSTFLAGS="$NS_REMAP" cargo build --release -p nativescript-metadata --bin ns-metadata-filter)
 
@@ -37,9 +42,8 @@ pack_runtime() {
   local name=$1 engine=$2 on=$3
   local out="dist/npm/$name"
   local framework="$out/framework"
-  harmonyos/scripts/build-library.sh "$engine"
   rm -rf "$out"
-  mkdir -p "$framework"/{runtime/arm64,typings,"tools/$host/lib"}
+  mkdir -p "$framework"/{typings,"tools/$host/lib"}
 
   rsync -a --exclude node_modules --exclude build --exclude .hvigor --exclude oh_modules --exclude libs \
     --exclude oh-package-lock.json5 --exclude local.properties --exclude .gitignore --exclude resfile \
@@ -51,8 +55,16 @@ pack_runtime() {
     cp "harmonyos/template/$file" "$resources/$file"
   done
 
-  cp "target/library/$engine/libnativescript.so" "$metadata/metadata.bin" "$framework/runtime/arm64/"
-  cp "$metadata"/typings/*.d.ts harmonyos/npm/typings/harmonyos-runtime.d.ts "$framework/typings/"
+  local arch sdk library
+  for arch in $arches; do
+    sdk="$(sdk_arch "$arch")"
+    NS_ARCH="$sdk" harmonyos/scripts/build-library.sh "$engine"
+    library="target/library/$engine/libnativescript.so"
+    [ "$sdk" = aarch64 ] || library="target/library/$engine/$sdk/libnativescript.so"
+    mkdir -p "$framework/runtime/$arch"
+    cp "$library" "target/metadata/$sdk/metadata.bin" "$framework/runtime/$arch/"
+  done
+  cp "target/metadata/$(sdk_arch "${arches%% *}")"/typings/*.d.ts harmonyos/npm/typings/harmonyos-runtime.d.ts "$framework/typings/"
   # libc and other platform-neutral headers clash with other platforms' typings
   (cd "$framework/typings" && ls ./*.d.ts | grep -vE '!(libc|zlib|EGL|GLES.|SLES|vulkan|unicode)\.' |
     sed 's|.*|/// <reference path="&" />|' >"$scratch/index.d.ts" && mv "$scratch/index.d.ts" .)
@@ -70,15 +82,18 @@ pack_runtime() {
 
 pack_icu() {
   local out=dist/npm/harmonyos-icu
-  [ -f target/icu/arm64/libnativescript_icu.so ] || scripts/build-icu.sh target/icu arm64
   rm -rf "$out"
-  mkdir -p "$out/platforms/harmonyos/lib/arm64"
-  cp target/icu/arm64/libnativescript_icu.so "$out/platforms/harmonyos/lib/arm64/"
+  local arch
+  for arch in $arches; do
+    [ -f "target/icu/$arch/libnativescript_icu.so" ] || scripts/build-icu.sh target/icu "$arch"
+    mkdir -p "$out/platforms/harmonyos/lib/$arch"
+    cp "target/icu/$arch/libnativescript_icu.so" "$out/platforms/harmonyos/lib/$arch/"
+  done
   cp icu/LICENSE-ICU "$out/"
   sed -e 's/linux-icu/harmonyos-icu/g' -e 's/NativeScript Linux runtime/NativeScript HarmonyOS runtime/' \
     -e "s|The V8 runtimes (.*|The V8 runtime (\`@nativescript/harmonyos\`) doesn't bundle ICU's data,|" \
     -e 's|^which keeps them about|which keeps it about|' \
-    -e 's|platforms/linux/lib/<x64.arm64>/|platforms/harmonyos/lib/arm64/|' \
+    -e 's|platforms/linux/lib/<x64.arm64>/|platforms/harmonyos/lib/<arm64\|x64>/|' \
     -e "s|^\`lib/\`, and|libraries, and|" \
     -e '/^The default locale follows/,/^$/d' icu/README.md >"$out/README.md"
   # `platforms` names the oldest runtime, as the CLI warns about plugins newer than the installed one

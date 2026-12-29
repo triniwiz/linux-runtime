@@ -38,7 +38,7 @@ V8 and Hermes, and should with JSVM, which nobody has tried on a device yet.
 
 ## Requirements
 
-DevEco Studio with its SDK, and an arm64 device or emulator with HarmonyOS 5.0 or later. Devices
+DevEco Studio with its SDK, and a device or emulator with HarmonyOS 5.0 or later. Devices
 only install signed apps: open `platforms/harmonyos` in DevEco Studio once and let it sign the app.
 
 ## App resources
@@ -51,7 +51,7 @@ only install signed apps: open `platforms/harmonyos` in DevEco Studio once and l
 | `AppScope/resources/base/media/icon.png` | icon |
 | `entry/src/main/module.json5` | permissions, device types, abilities |
 | `entry/src/main/ets/` | ArkTS files, for `load('ets/...')` of `ns:arkts` |
-| `src/`, `include/`, `lib/arm64/`, `native.json`, `CMakeLists.txt` | the app's own C and C++ code |
+| `src/`, `include/`, `lib/<arm64\|x64>/`, `native.json`, `CMakeLists.txt` | the app's own C and C++ code |
 
 Plugins have the native parts in `platforms/harmonyos` too, and can add `*.har` packages and an
 `oh-package.json5` with `dependencies` from ohpm.
@@ -59,9 +59,9 @@ Plugins have the native parts in `platforms/harmonyos` too, and can add `*.har` 
 ## Contents
 
 - `framework/project/`: the DevEco Studio project of an app
-- `framework/runtime/arm64/`: `libnativescript.so` and the metadata of the native SDK
+- `framework/runtime/<arm64|x64>/`: `libnativescript.so` and the metadata of the native SDK
 - `framework/typings/`: TypeScript typings
-- `framework/tools/<darwin-arm64>/`: the metadata generator and `ns-metadata-filter`, used by the CLI
+- `framework/tools/<darwin-arm64|...>/`: the metadata generator and `ns-metadata-filter`, used by the CLI
 
 Documentation and source: [github.com/triniwiz/linux-runtime](https://github.com/triniwiz/linux-runtime/tree/main/harmonyos).
 
