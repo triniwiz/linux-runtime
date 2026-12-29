@@ -1,7 +1,9 @@
 {
   "apiType": "stageMode",
   "buildOption": {
-    "nativeLib": { "debugSymbol": { "strip": true } }
+    "nativeLib": { "debugSymbol": { "strip": true } },
+    // what JavaScript loads by name
+    "arkOptions": { "runtimeOnly": { "sources": ["./src/main/ets/nativescript/WebNode.ets"] } }
   },
   "buildOptionSet": [{ "name": "release" }],
   "targets": [{ "name": "default" }]

@@ -66,8 +66,10 @@ ArkTS ones work on all of them.
 | `quickjs` | QuickJS, no `Intl` | 6 MB |
 | `jsvm` | the system's own V8, from HarmonyOS 5; not in OpenHarmony | 5 MB |
 
-Only the default has `fetch`, `WebSocket`, workers and the inspector. The others can use
-`@kit.NetworkKit`.
+All of them have `fetch`, `WebSocket` and workers. For DevTools use `v8`, `hermes` or `jsvm` (untested):
+`v8-napi` and `quickjs` have no debugger, and only `v8` has `ns:inspector`'s domains. Hermes shows ES
+modules as they run, after the runtime's transform. `terminate()` can't interrupt a worker's running
+script on `jsvm`, which has no API for that.
 
 ```sh
 NS_ENGINE=hermes harmonyos/scripts/build-hap.sh
@@ -77,7 +79,7 @@ NS_ENGINE=hermes harmonyos/scripts/build-hap.sh
 
 - `@ohos.*`, `@kit.*`, `@hms.*`, `@system.*` and `@arkts.*` import like any module.
 - `load('ets/Some')` from `ns:arkts` loads an ArkTS file of the app. List it in the module's
-  `arkOptions.runtimeOnly.sources`.
+  `arkOptions.runtimeOnly.sources`, next to the template's `WebNode.ets`, which `WebView` needs.
 - ArkTS objects, classes and functions are live. Primitives, arrays, plain objects, buffers, dates
   and errors are copied. Promises and callbacks work both ways, errors keep their `code`.
 - `on(event, listener)` gets the ability's events: `launch`, `newWant`, `windowStageCreate`,
@@ -86,7 +88,9 @@ NS_ENGINE=hermes harmonyos/scripts/build-hap.sh
 - `host` has what the app exposed: `ability`, `context`, `windowStage`, `uiContext`, `content`.
 - `class MyView extends ArkClass` works as in ArkTS, with `super`, accessors, fields and statics.
   ArkTS can call the overrides and construct the class. See below for how long instances live.
-- ArkTS is only available on the main thread, not in workers.
+- Workers have an ArkTS environment of their own from its first use, for everything that isn't UI: the
+  system only allows that on the main thread. ArkTS objects can't be sent between threads, what they
+  copy to can. `host` and `on` are the main thread's. The system allows 64 environments at once.
 - Native addons: `require('./some.node')` loads `libsome.so` from the app's `libs/`, as the system
   runs no code from elsewhere; `some.node` may be empty. Link them with `-lace_napi.z`. Addons get the runtime's Node-API, not the
   system's, if they export `napi_register_module_v1`, as `NAPI_MODULE` of Node's headers does.
@@ -117,6 +121,11 @@ HarmonyOS lets an app generate machine code only with the
 `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY` permission, which phones don't grant. The
 runtime checks at startup and runs V8 `--jitless` when it is refused: JavaScript is interpreted,
 and there is no WebAssembly. `NS_JITLESS=1` or `0` overrides the check.
+
+## npm packages
+
+`scripts/pack-npm.sh [version]` builds the packages the NativeScript CLI installs into `dist/npm/`,
+one per engine and one with ICU's data. `PACKAGES="v8 icu"` picks some.
 
 ## Tests
 
