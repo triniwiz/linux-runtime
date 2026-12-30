@@ -177,6 +177,15 @@ fn unfiltered_copy_is_identical() {
     }
 }
 
+#[test]
+fn every_declaration_has_its_native_name() {
+    let Some(file) = metadata() else { return };
+    for meta in file.iter() {
+        let found = file.find_native(meta.name()).expect(meta.name());
+        assert_eq!(found.name(), meta.name());
+    }
+}
+
 /// Records used by the kept declarations are kept.
 fn check_records(small: &MetaFile) {
     for meta in small.iter() {

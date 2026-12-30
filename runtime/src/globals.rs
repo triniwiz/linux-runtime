@@ -152,6 +152,9 @@ fn resolve<'s>(
             (value, false)
         }
         MetaKind::JsCode => {
+            if let Some(n) = meta.integer() {
+                return Ok(Some((v8::Number::new(scope, n as f64).into(), true)));
+            }
             let code = meta.js_code().unwrap_or("undefined");
             let source = v8::String::new(scope, code).ok_or("invalid js code")?;
             let script =
