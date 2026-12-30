@@ -409,6 +409,18 @@ test('collected on both sides', async () => {
   equal(new sample.Rect(3, 3).area, 9);
 });
 
+if (!standin) {
+  test("the device's time zone and language", async () => {
+    const { i18n } = await import('@kit.LocalizationKit');
+    const zone = i18n.getTimeZone();
+    for (const month of [0, 6]) {
+      const date = new Date(2026, month, 1);
+      equal(-date.getTimezoneOffset() * 60000, zone.getOffset(date.getTime()));
+    }
+    if (typeof Intl !== 'undefined') equal(new Intl.Locale(new Intl.NumberFormat().resolvedOptions().locale).language, i18n.System.getSystemLocale().split('-')[0]);
+  });
+}
+
 on('ready', async () => {
   for (const [name, f] of tests) {
     const t = performance.now();

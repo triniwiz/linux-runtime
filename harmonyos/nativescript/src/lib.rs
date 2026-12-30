@@ -72,8 +72,8 @@ fn option(env: Env, options: Value, name: &CStr) -> Option<String> {
     text(env, value)
 }
 
-/// start({ app, module, metadata?, home?, cache?, inspect?, host? }): runs the app folder `app`. `module`
-/// is `bundle/module`, `host` the first values of `ns:arkts`'s `host`.
+/// start({ app, module, metadata?, home?, locale?, timeZone?, cache?, inspect?, host? }): runs the
+/// app folder `app`. `module` is `bundle/module`, `host` the first values of `ns:arkts`'s `host`.
 unsafe extern "C" fn start(env: Env, info: Info) -> Value {
     if RUNTIME.with_borrow(Option::is_some) {
         return throw(env, "NativeScript is already running");
@@ -95,6 +95,12 @@ unsafe fn launch(env: Env, options: Value) -> Result<(), String> {
     if let Some(home) = option(c"home") {
         std::env::set_var("HOME", &home);
         std::env::set_current_dir(&home).map_err(|e| format!("{home}: {e}"))?;
+    }
+    // engines read them there; without TZ, ICU guesses the zone from its abbreviation
+    for (name, value) in [("LANG", option(c"locale")), ("TZ", option(c"timeZone"))] {
+        if let Some(value) = value {
+            std::env::set_var(name, value);
+        }
     }
     let metadata = option(c"metadata").map_or_else(|| app.join("metadata.bin"), PathBuf::from);
     let mut runtime = engine::create(bundle::load_metadata(&[metadata])?, &config::v8_flags(Some(&app)))?;

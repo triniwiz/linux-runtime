@@ -92,9 +92,9 @@ pub fn default_locale() -> Option<String> {
     (!tag.is_empty()).then(|| tag.to_owned())
 }
 
-/// One line for when there is no ICU data (debug builds print it).
+/// One line for when [`PACKAGE`] is missing (debug builds print it).
 pub fn missing_hint() -> String {
-    format!("no ICU data ({LIBRARY}): Intl, localeCompare and toLocale*String will throw; add {PACKAGE} to the app")
+    format!("no {LIBRARY}: Intl, localeCompare and toLocale*String only know English; add {PACKAGE} for other languages")
 }
 
 /// ICU's data built into the binary by the `embed-icu` feature: `icu/icudtl.dat`, the
@@ -105,9 +105,12 @@ pub static EMBEDDED: Option<&[u8]> = Some(&EMBEDDED_DATA.0);
 pub static EMBEDDED: Option<&[u8]> = None;
 
 /// V8 requires ICU's data to be 16-byte aligned.
-#[cfg(feature = "embed-icu")]
 #[repr(C, align(16))]
-struct Aligned<T: ?Sized>(T);
+pub struct Aligned<T: ?Sized>(T);
+
+/// Time zones and English, for apps without [`PACKAGE`]: V8 aborts when dates have no data.
+pub type English = Aligned<[u8; include_bytes!("../../icu/icudtl-small.dat").len()]>;
+pub const ENGLISH: English = Aligned(*include_bytes!("../../icu/icudtl-small.dat"));
 
 #[cfg(feature = "embed-icu")]
 static EMBEDDED_DATA: &Aligned<[u8]> = &Aligned(*include_bytes!("../../icu/icudtl.dat"));
@@ -115,16 +118,14 @@ static EMBEDDED_DATA: &Aligned<[u8]> = &Aligned(*include_bytes!("../../icu/icudt
 /// Hands an engine ICU's data; call before the engine initializes. `major` is the ICU
 /// major version the engine was built against (V8 158: 78) and `set_data` its setter
 /// (`v8::icu::set_common_data_78`). The data comes from [`PACKAGE`], else `embedded`.
-/// Then the default locale follows the environment. Returns whether ICU has data.
-///
-/// Without data every `Intl` API and the locale-aware methods throw "Internal error.
-/// Icu error"; debug builds (the envOverrides fuse) say how to fix that.
+/// Then the default locale follows the environment. Without either, ICU uses [`ENGLISH`],
+/// which the engine links, and debug builds (the envOverrides fuse) name the package.
 pub fn init(
     major: u32,
     embedded: Option<&'static [u8]>,
     set_data: impl Fn(&'static [u8]) -> Result<(), i32>,
     set_locale: impl Fn(&str),
-) -> bool {
+) {
     use crate::nsbundle::{fuses, Fuse};
     let overrides = fuses::get().is_on(Fuse::EnvOverrides);
     let from_package = match find(overrides) {
@@ -150,33 +151,15 @@ pub fn init(
         }
     };
     let loaded = from_package || embedded.is_some_and(|data| set_data(data).is_ok());
-    if !loaded {
-        if overrides {
-            eprintln!("warning: {}", missing_hint());
-        }
-        return false;
+    if !loaded && overrides {
+        eprintln!("warning: {}", missing_hint());
     }
-    if let Some(tag) = default_locale() {
-        set_locale(&tag);
+    let locale = default_locale();
+    if loaded {
+        locale.iter().for_each(|tag| set_locale(tag));
+    } else {
+        set_locale(locale.as_deref().filter(|tag| tag.starts_with("en")).unwrap_or("en_US"));
     }
-    true
-}
-
-/// ICU data without any items, as in ICU's own `stubdata`.
-#[repr(C, align(16))]
-pub struct EmptyData([u8; 48]);
-
-impl EmptyData {
-    pub const NEW: Self = {
-        let head = *b"\x20\0\xda\x27\x14\0\0\0\0\0\x02\0ToCP\x01\0\0\0\0\0\0\0";
-        let mut data = [0; 48];
-        let mut i = 0;
-        while i < head.len() {
-            data[i] = head[i];
-            i += 1;
-        }
-        Self(data)
-    };
 }
 
 #[cfg(test)]

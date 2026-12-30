@@ -109,12 +109,12 @@ export NS_METADATA=metadata-generator/tests/TestOutput/metadata-$(uname -m).bin
 
 ## Intl and ICU Data
 
-The V8 runtimes don't bundle ICU's data. `Intl`, `localeCompare` and the `toLocale*String`
-methods need it, and without it they throw `Internal error. Icu error`. Apps add
-`@nativescript/linux-icu`, a plugin whose `libnativescript_icu.so` the CLI stages into `lib/`. The
-runtime loads it from `lib/` or next to the executable before V8 starts, and checks its ICU major
-version against V8's. Debug builds print a warning when there's none. `NS_ICU_LIBRARY` points at
-another copy (only while the envOverrides fuse is on). The default locale follows `LC_ALL`,
+`Intl`, `localeCompare` and the `toLocale*String` methods of the V8 runtimes come with time zones
+and English (`icu/icudtl-small.dat`), and use English for every other language. Apps that need those
+add `@nativescript/linux-icu`, a plugin whose `libnativescript_icu.so` the CLI stages into `lib/`.
+The runtime loads it from `lib/` or next to the executable before V8 starts, and checks its ICU
+major version against V8's. Debug builds print a warning when there's none. `NS_ICU_LIBRARY` points
+at another copy (only while the envOverrides fuse is on). The default locale follows `LC_ALL`,
 `LC_MESSAGES` and `LANG`.
 
 ```sh

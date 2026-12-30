@@ -1,7 +1,6 @@
 const { eq } = require('./harness');
 
-// Engines with Intl must have its data: V8 without ICU's data throws "Internal error. Icu error"
-// from every locale-aware call. QuickJS has no Intl, so there is nothing to check there.
+// With the ICU package for V8. QuickJS has no Intl, so there is nothing to check there.
 if (typeof Intl !== 'undefined' && typeof Intl.Collator === 'function') {
   eq(['b', 'a', 'C'].sort((x, y) => x.localeCompare(y)), ['a', 'b', 'C'], 'localeCompare');
   eq('résumé'.localeCompare('resume', 'en', { sensitivity: 'base' }), 0, 'collation sensitivity');

@@ -43,10 +43,33 @@ fn build_icu(repo: &Path, bin: &str) -> Option<PathBuf> {
     status.success().then(|| out.join(arch).join("libnativescript_icu.so"))
 }
 
+fn metadata(repo: &Path) -> Option<PathBuf> {
+    let arch = std::env::consts::ARCH;
+    let meta = repo.join(if OHOS {
+        format!("target/metadata/{arch}/metadata.bin")
+    } else {
+        format!("metadata-generator/tests/TestOutput/metadata-{arch}.bin")
+    });
+    if !meta.exists() {
+        eprintln!("skipping: {} not found", meta.display());
+        return None;
+    }
+    Some(meta)
+}
+
 #[allow(dead_code)]
-fn has_icu_data(bin: &str) -> bool {
-    let item = b"/brkitr/char.brk";
-    std::fs::read(bin).unwrap().windows(item.len()).any(|w| w == item)
+fn check_without_icu_package(bin: &str) {
+    let german = b"icudt78l/de.res";
+    assert!(!std::fs::read(bin).unwrap().windows(german.len()).any(|w| w == german), "all of ICU's data is linked");
+    let repo = repo();
+    let Some(meta) = metadata(&repo) else { return };
+    let script = repo.join("tests/conformance/no-icu-package/english-only.js");
+    for lang in ["en_US.UTF-8", "de_DE.UTF-8"] {
+        let mut command = Command::new(bin);
+        command.arg("--metadata").arg(&meta).arg(&script).env_remove("NS_ICU_LIBRARY").env_remove("LC_ALL").env_remove("LC_MESSAGES");
+        let out = command.env("LANG", lang).env("TZ", "America/New_York").output().unwrap();
+        assert!(out.status.success(), "{lang}: {}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// Serves tests/conformance/http-fixtures for HTTP module imports, and /echo, /json and /redirect
@@ -163,16 +186,7 @@ fn run_script(bin: &str, meta: &Path, script: &Path, [http, ws]: [&str; 2], icu:
 
 pub fn run_suite(bin: &str) {
     let repo = repo();
-    let arch = std::env::consts::ARCH;
-    let meta = repo.join(if OHOS {
-        format!("target/metadata/{arch}/metadata.bin")
-    } else {
-        format!("metadata-generator/tests/TestOutput/metadata-{arch}.bin")
-    });
-    if !meta.exists() {
-        eprintln!("skipping: {} not found", meta.display());
-        return;
-    }
+    let Some(meta) = metadata(&repo) else { return };
     let dir = repo.join("tests/conformance");
     let http = http_fixtures(dir.join("http-fixtures"));
     let ws = ws_echo();

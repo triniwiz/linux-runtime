@@ -1,5 +1,6 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import nativescript from 'libnativescript.so';
@@ -18,6 +19,8 @@ export default class EntryAbility extends UIAbility {
         module: `${info.name}/${this.context.currentHapModuleInfo.name}`,
         metadata: `${packaged}/metadata.bin`,
         home: this.context.filesDir,
+        locale: i18n.System.getSystemLocale(),
+        timeZone: i18n.getTimeZone().getID(),
         cache: debug ? undefined : `${this.context.cacheDir}/code`,
         inspect: debug ? '9229' : undefined,
         host: host,
