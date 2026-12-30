@@ -7,6 +7,9 @@ export interface StartOptions {
   metadata?: string;
   /** Working directory. */
   home?: string;
+  /** The device's, for `Date` and `Intl`. */
+  locale?: string;
+  timeZone?: string;
   /** Where V8 keeps the bytecode of the app's scripts between launches. */
   cache?: string;
   /** Port for Chrome DevTools. */

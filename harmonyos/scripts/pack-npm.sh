@@ -91,7 +91,7 @@ pack_icu() {
   done
   cp icu/LICENSE-ICU "$out/"
   sed -e 's/linux-icu/harmonyos-icu/g' -e 's/NativeScript Linux runtime/NativeScript HarmonyOS runtime/' \
-    -e "s|The V8 runtimes (.*|The V8 runtime (\`@nativescript/harmonyos\`) doesn't bundle ICU's data,|" \
+    -e "s|The V8 runtimes (.*|The V8 runtime (\`@nativescript/harmonyos\`) only knows English and time zones,|" \
     -e 's|^which keeps them about|which keeps it about|' \
     -e 's|platforms/linux/lib/<x64.arm64>/|platforms/harmonyos/lib/<arm64\|x64>/|' \
     -e "s|^\`lib/\`, and|libraries, and|" \

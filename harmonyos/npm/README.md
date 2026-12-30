@@ -33,8 +33,8 @@ ns run harmonyos
 All of them have `fetch`, `WebSocket`, workers and ArkTS. DevTools (`ns debug harmonyos`) work with
 V8 and Hermes, and should with JSVM, which nobody has tried on a device yet.
 
-`@nativescript/harmonyos` doesn't bundle ICU's data: add `@nativescript/harmonyos-icu` for `Intl`,
-`localeCompare` and `toLocale*String`. Hermes and QuickJS have no `Intl`.
+`Intl`, `localeCompare` and `toLocale*String` in `@nativescript/harmonyos` only know English: add
+`@nativescript/harmonyos-icu` for other languages. Hermes and QuickJS have no `Intl`.
 
 ## Requirements
 

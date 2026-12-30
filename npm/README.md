@@ -39,8 +39,8 @@ They share the C interop, the GLib event loop and the module system. The CLI bui
 plugin's own C code (`App_Resources/Linux`, a plugin's `platforms/linux`) and generates metadata for
 it with the generator in this package. `ns typings linux` writes TypeScript typings.
 
-The V8 runtimes (`@nativescript/linux`, `@nativescript/linux-v8`) don't bundle ICU's data: add
-`@nativescript/linux-icu` for `Intl`, `localeCompare` and `toLocale*String`.
+The V8 runtimes (`@nativescript/linux`, `@nativescript/linux-v8`) format dates, numbers
+and text in English: add `@nativescript/linux-icu` for other languages.
 
 ## Requirements
 

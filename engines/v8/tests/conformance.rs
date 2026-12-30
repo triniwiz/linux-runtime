@@ -6,6 +6,6 @@ fn conformance() {
 }
 
 #[test]
-fn icu_data_is_a_separate_package() {
-    assert!(!has_icu_data(env!("CARGO_BIN_EXE_ns-linux-v8")));
+fn works_without_the_icu_package() {
+    check_without_icu_package(env!("CARGO_BIN_EXE_ns-linux-v8"));
 }
