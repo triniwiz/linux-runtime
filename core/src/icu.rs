@@ -162,6 +162,23 @@ pub fn init(
     true
 }
 
+/// ICU data without any items, as in ICU's own `stubdata`.
+#[repr(C, align(16))]
+pub struct EmptyData([u8; 48]);
+
+impl EmptyData {
+    pub const NEW: Self = {
+        let head = *b"\x20\0\xda\x27\x14\0\0\0\0\0\x02\0ToCP\x01\0\0\0\0\0\0\0";
+        let mut data = [0; 48];
+        let mut i = 0;
+        while i < head.len() {
+            data[i] = head[i];
+            i += 1;
+        }
+        Self(data)
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

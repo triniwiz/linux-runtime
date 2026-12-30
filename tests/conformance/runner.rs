@@ -43,6 +43,12 @@ fn build_icu(repo: &Path, bin: &str) -> Option<PathBuf> {
     status.success().then(|| out.join(arch).join("libnativescript_icu.so"))
 }
 
+#[allow(dead_code)]
+fn has_icu_data(bin: &str) -> bool {
+    let item = b"/brkitr/char.brk";
+    std::fs::read(bin).unwrap().windows(item.len()).any(|w| w == item)
+}
+
 /// Serves tests/conformance/http-fixtures for HTTP module imports, and /echo, /json and /redirect
 /// for fetch; returns its origin.
 fn http_fixtures(dir: PathBuf) -> String {

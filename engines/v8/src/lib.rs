@@ -6,10 +6,16 @@ use std::sync::OnceLock;
 
 static PLATFORM: OnceLock<v8::SharedRef<v8::Platform>> = OnceLock::new();
 
+/// Linked instead of rusty_v8's own 10.8 MB of ICU data, which would make the ICU package pointless.
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+static icudt78_dat: nativescript_core::icu::EmptyData = nativescript_core::icu::EmptyData::NEW;
+
 /// Hands V8 ICU's data before `V8::initialize`, from libnativescript_icu.so (or the
 /// `embed-icu` build); see `nativescript_core::icu`.
 fn init_icu() {
     use nativescript_core::icu;
+    std::hint::black_box(&icudt78_dat);
     icu::init(78, icu::EMBEDDED, v8::icu::set_common_data_78, v8::icu::set_default_locale);
 }
 
