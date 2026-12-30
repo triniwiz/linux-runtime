@@ -35,6 +35,10 @@ fn resolve(st: &State, meta: Meta) -> Result<Option<(napi_value, bool)>, String>
             )
         }
         MetaKind::JsCode => {
+            if let Some(n) = meta.integer() {
+                let value = i32::try_from(n).map_or_else(|_| js.number(n as f64), |n| js.int(n));
+                return Ok(Some((value, true)));
+            }
             let code = meta.js_code().unwrap_or("undefined");
             // an addon has no prelude: its enum helper stays local
             #[cfg(not(feature = "engine"))]

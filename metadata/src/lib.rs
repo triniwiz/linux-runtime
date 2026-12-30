@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! js names / native protocols / native names tables: i32 buckets, buckets x i32 heap offset
+//! (native names: only those that differ from the js name)
 //! modules: i32 count, count x i32 heap offset; then the heap (offset 0 = null)
 //! ```
 
@@ -289,21 +290,28 @@ impl MetaFile {
     }
 
     pub fn find_native_hashed(&self, name: &str, hash: u32) -> Option<Meta<'_>> {
-        self.bucket(self.native_names, hash)
-            .iter()
-            .map(|o| Meta {
-                file: self,
-                offset: o,
-            })
+        self.renamed(hash)
             .find(|m| m.name() == name || m.demangled_name() == Some(name))
+            .or_else(|| self.find_hashed(name, hash).filter(|m| m.name() == name))
+    }
+
+    fn renamed(&self, hash: u32) -> impl Iterator<Item = Meta<'_>> + '_ {
+        self.bucket(self.native_names, hash).iter().map(|o| Meta {
+            file: self,
+            offset: o,
+        })
+    }
+
+    fn find_tag(&self, name: &str, hash: u32) -> Option<Meta<'_>> {
+        self.renamed(hash)
+            .find(|m| matches!(m.kind(), MetaKind::Struct | MetaKind::Union) && m.name() == name)
     }
 
     /// [`MetaFile::find`], then a struct or union by its C name, see [`MetaSet::find_global`].
     pub fn find_global(&self, name: &str) -> Option<Meta<'_>> {
-        self.find(name).or_else(|| {
-            self.find_native(name)
-                .filter(|m| matches!(m.kind(), MetaKind::Struct | MetaKind::Union))
-        })
+        let hash = string_hash(name.as_bytes());
+        self.find_hashed(name, hash)
+            .or_else(|| self.find_tag(name, hash))
     }
 
     /// Declaration at `offset`, as returned by [`Meta::offset`]. The offset
@@ -378,10 +386,11 @@ impl MetaSet {
     /// after its typedef (`GdkRGBA`) is also reachable by its tag (`_GdkRGBA`).
     /// The returned [`Meta::js_name`] is the canonical name.
     pub fn find_global(&self, name: &str) -> Option<Meta<'_>> {
-        self.find(name).or_else(|| {
-            self.find_native(name)
-                .filter(|m| matches!(m.kind(), MetaKind::Struct | MetaKind::Union))
-        })
+        let hash = string_hash(name.as_bytes());
+        self.files
+            .iter()
+            .find_map(|f| f.find_hashed(name, hash))
+            .or_else(|| self.files.iter().find_map(|f| f.find_tag(name, hash)))
     }
 
     /// Id of a declaration (or module) offset inside `file`, a member of this set.
@@ -412,6 +421,18 @@ impl From<MetaFile> for MetaSet {
     fn from(file: MetaFile) -> Self {
         MetaSet { files: vec![file] }
     }
+}
+
+fn parse_integer(code: &str) -> Option<i64> {
+    const MAX_SAFE: u64 = (1 << 53) - 1;
+    let digits = code.strip_prefix('-').unwrap_or(code);
+    // `-0` and octal literals like `010` are left to the engine
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || (digits.starts_with('0') && code != "0") {
+        return None;
+    }
+    code.parse()
+        .ok()
+        .filter(|n: &i64| n.unsigned_abs() <= MAX_SAFE)
 }
 
 fn read_i32(bytes: &[u8], at: usize) -> Option<i32> {
@@ -639,6 +660,11 @@ impl<'a> Meta<'a> {
         )
     }
 
+    /// Value of a constant that is a plain integer and exact as a JavaScript number.
+    pub fn integer(&self) -> Option<i64> {
+        parse_integer(self.js_code()?)
+    }
+
     /// Layout of a struct or union computed by clang.
     pub fn record_layout(&self) -> Option<RecordLayout> {
         if !matches!(self.kind(), MetaKind::Struct | MetaKind::Union) {
@@ -681,5 +707,42 @@ impl fmt::Debug for Meta<'_> {
             .field("name", &self.name())
             .field("module", &self.module().name())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_integer;
+
+    #[test]
+    fn integers_exact_in_javascript() {
+        for n in [
+            0,
+            1,
+            -1,
+            4096,
+            i64::from(u32::MAX),
+            (1 << 53) - 1,
+            1 - (1 << 53),
+        ] {
+            assert_eq!(parse_integer(&n.to_string()), Some(n));
+        }
+        for code in [
+            "",
+            "-",
+            "-0",
+            "010",
+            "+1",
+            "1.5",
+            "1e3",
+            "0x10",
+            "10n",
+            " 1",
+            "\"1\"",
+            "9007199254740992",
+            "18446744073709551615",
+        ] {
+            assert_eq!(parse_integer(code), None, "{code}");
+        }
     }
 }

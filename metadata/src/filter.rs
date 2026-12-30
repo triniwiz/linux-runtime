@@ -441,11 +441,13 @@ impl<'a> Writer<'a> {
     fn finish(mut self, metas: &[Meta<'a>], offsets: &[Offset]) -> Vec<u8> {
         let buckets = |n: usize| (n / 2).max(16);
         let mut js: Vec<Vec<Offset>> = vec![Vec::new(); buckets(metas.len())];
-        let mut native: Vec<Vec<Offset>> = vec![Vec::new(); buckets(metas.len())];
+        let renamed = metas.iter().filter(|m| m.name() != m.js_name()).count();
+        let mut native: Vec<Vec<Offset>> = vec![Vec::new(); buckets(renamed)];
         for (meta, offset) in metas.iter().zip(offsets) {
             let index = string_hash(meta.js_name().as_bytes()) as usize % js.len();
             js[index].push(*offset);
-            for name in std::iter::once(meta.name()).chain(meta.demangled_name()) {
+            let name = Some(meta.name()).filter(|n| *n != meta.js_name());
+            for name in name.into_iter().chain(meta.demangled_name()) {
                 let index = string_hash(name.as_bytes()) as usize % native.len();
                 native[index].push(*offset);
             }

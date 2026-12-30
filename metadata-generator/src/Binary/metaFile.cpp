@@ -12,7 +12,10 @@ void binary::MetaFile::registerInGlobalTables(const ::Meta::Meta& meta, binary::
 
     auto& nativeTable = (meta.type == ::Meta::MetaType::Protocol) ? this->_globalTableSymbolsNativeProtocols : this->_globalTableSymbolsNativeInterfaces;
 
-    nativeTable->add(meta.name, offset);
+    // the JS table already finds the others
+    if (meta.name != meta.jsName) {
+        nativeTable->add(meta.name, offset);
+    }
 
     if (!meta.demangledName.empty()) {
         nativeTable->add(meta.demangledName, offset);
