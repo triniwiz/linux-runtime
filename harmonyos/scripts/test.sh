@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Runs the Rust and conformance tests in an arm64 Alpine container: HarmonyOS's libc is musl too.
+# Runs the Rust and conformance tests in an Alpine container: HarmonyOS's libc is musl too. NS_ARCH=x86_64 for that architecture.
 # Arguments go to cargo test, default everything. PRELOAD=target/arkts/libnojit.so tests what a device without JIT does.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source harmonyos/scripts/env.sh
+case "$NS_ARCH" in aarch64) arch=arm64 platform=linux/arm64 ;; *) arch=x64 platform=linux/amd64 ;; esac
 addon=runtime/tests/fixtures/napi
 mkdir -p $addon/build target
-"$OHOS_NDK_HOME/llvm/bin/clang" --target=aarch64-linux-ohos --sysroot="$OHOS_NDK_HOME/sysroot" -shared -fPIC -O2 \
+"$OHOS_NDK_HOME/llvm/bin/clang" --target=$NS_ARCH-linux-ohos --sysroot="$OHOS_NDK_HOME/sysroot" -shared -fPIC -O2 \
   -DNODE_GYP_MODULE_NAME=addon -I $addon/include $addon/addon.c -o $addon/build/addon.node
 [ -f target/hermes/$NS_ARCH/REVISION ] || harmonyos/scripts/build-hermes.sh
-[ -f target/icu/arm64/libnativescript_icu.so ] || scripts/build-icu.sh target/icu arm64
+[ -f target/icu/$arch/libnativescript_icu.so ] || scripts/build-icu.sh target/icu $arch
 
 built="$(mktemp)"
 trap 'rm -f "$built"' EXIT
@@ -29,9 +30,9 @@ for line in open(sys.argv[1]):
         print(m["target"]["name"], m["manifest_path"].rsplit("/", 1)[0], m["executable"])
 P
 )"
-docker build -q --platform linux/arm64 -t nativescript-ohos-test harmonyos/tests/container >/dev/null
-docker run --rm -i --platform linux/arm64 -v "$PWD:$PWD" -e NO_COLOR=1 -e LD_LIBRARY_PATH="$PWD/target/$NS_TARGET/release" -e PRELOAD="/usr/lib/libohos_libc.so${PRELOAD:+:$PWD/$PRELOAD}" \
-  -e NS_ICU_LIBRARY="$PWD/target/icu/arm64/libnativescript_icu.so" -e TESTS="$tests" nativescript-ohos-test sh -s <<'S'
+docker build -q --platform $platform -t nativescript-ohos-test:$arch harmonyos/tests/container >/dev/null
+docker run --rm -i --platform $platform -v "$PWD:$PWD" -e NO_COLOR=1 -e LD_LIBRARY_PATH="$PWD/target/$NS_TARGET/release" -e PRELOAD="/usr/lib/libohos_libc.so${PRELOAD:+:$PWD/$PRELOAD}" \
+  -e NS_ICU_LIBRARY="$PWD/target/icu/$arch/libnativescript_icu.so" -e TESTS="$tests" nativescript-ohos-test:$arch sh -s <<'S'
 check() {
   log="$(mktemp)"
   cd "$2"

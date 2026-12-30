@@ -3,7 +3,7 @@
     "name": "entry",
     "type": "entry",
     "mainElement": "EntryAbility",
-    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deviceTypes": ["phone", "tablet", "2in1", "wearable"],
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",

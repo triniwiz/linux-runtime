@@ -9,8 +9,13 @@ extern "C" {
 #include "jsr_common.h"
 }
 
+#ifdef __x86_64__
+#define JUMP(target) "jmp " target "@PLT"
+#else
+#define JUMP(target) "b " target
+#endif
 #define FORWARD(name, target) \
-  __asm__(".text\n.p2align 2\n.globl " #target "\n.type " #target ",%function\n" #target ":\nb " #name "\n");
+  __asm__(".text\n.p2align 2\n.globl " #target "\n.type " #target ",%function\n" #target ":\n" JUMP(#name) "\n");
 #include "forward.h"
 
 extern "C" void standin_init(const char *flags);

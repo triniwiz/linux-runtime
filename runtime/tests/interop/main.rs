@@ -43,6 +43,13 @@ fn fast_paths_match_the_v8_layout() {
     assert!(rt.fast_paths(), "the V8 value layout probe failed: update runtime/src/tagged.rs");
 }
 
+// HarmonyOS's x86_64 libc computes this for another format
+#[cfg(not(all(target_arch = "x86_64", target_env = "ohos")))]
+#[test]
+fn long_double() {
+    run(r#"eq(sqrtl(2.25), 1.5, "long double");"#);
+}
+
 #[test]
 fn primitives_and_strings() {
     run(r#"
@@ -50,7 +57,6 @@ fn primitives_and_strings() {
       eq(abs(-3), 3, "abs");
       eq(atoll("9007199254740993"), 9007199254740993n, "64-bit results beyond 2^53 are BigInts");
       eq(fabs(-1.5), 1.5, "fabs");
-      eq(sqrtl(2.25), 1.5, "long double");
       eq(toupper("a".charCodeAt(0)), "A".charCodeAt(0), "toupper");
       const p = getenv("PATH");
       eq(p instanceof interop.Pointer, true, "char* returns a Pointer");
