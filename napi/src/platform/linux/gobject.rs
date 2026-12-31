@@ -1210,13 +1210,15 @@ unsafe extern "C" fn methods(env: napi_env, info: napi_callback_info) -> napi_va
     js.array(&items)
 }
 
-/// `natives.gobjectMethod(functionName, boolean)`: the C function as a method, its receiver
-/// the first argument (`boolean`: its int result is a gboolean).
+/// `natives.gobjectMethod(functionName, boolean, parentVfunc)`: the C function as a method,
+/// its receiver the first argument (`boolean`: its int result is a gboolean; `parentVfunc`:
+/// for a method with a vfunc of the same name, what `super` means for an object).
 unsafe extern "C" fn method(env: napi_env, info: napi_callback_info) -> napi_value {
     let st = state(env);
     let js = st.js();
-    let (argv, _, _, _) = cb_args::<2>(env, info);
+    let (argv, _, _, _) = cb_args::<3>(env, info);
     let name = js.to_string(argv[0]);
+    let parent_vfunc = (js.type_of(argv[2]) == FUNCTION).then_some(argv[2]);
     let boolean = js.type_of(argv[1]) == BOOLEAN && js.bool_of(argv[1]);
     let function = st
         .meta
@@ -1224,7 +1226,12 @@ unsafe extern "C" fn method(env: napi_env, info: napi_callback_info) -> napi_val
         .filter(|m| m.kind() == nativescript_metadata::MetaKind::Function)
         .and_then(|m| {
             let id = st.meta.id(&m);
-            if boolean { ffi::boolean_function_for(st, id) } else { ffi::function_for(st, id) }.ok()
+            match parent_vfunc {
+                Some(f) => ffi::paired_function_for(st, id, f),
+                None if boolean => ffi::boolean_function_for(st, id),
+                None => ffi::function_for(st, id),
+            }
+            .ok()
         });
     match function {
         Some(f) => ffi::js_method(st, &name, &f),

@@ -149,6 +149,7 @@
   }
 
   const classes = new Map(); // JS class -> { base, baseType, type }
+  const registered = Symbol('registered'); // the same on the class's prototype, a quick check for its instances
   const reserved = new Set(['constructor', 'finalize', 'init', 'emit']);
 
   // What NativeClass (rfcs#56), the Interfaces decorator and extend() say about a class.
@@ -251,7 +252,9 @@
       properties: properties(cls),
       signals,
     });
-    classes.set(cls, { base, baseType, type });
+    const info = { base, baseType, type };
+    classes.set(cls, info);
+    define(proto, registered, info);
     define(cls, '$gtype', type);
     if (root && !('emit' in proto)) {
       define(proto, 'emit', function (signal, ...args) {
@@ -277,8 +280,7 @@
   // the base's method then means super, the parent class's implementation of the vfunc.
   const parents = new Map();
   function parentVfunc(self, method, S, type) {
-    const info = self != null && classes.get(self.constructor);
-    if (!info) return undefined;
+    const info = self[registered];
     let overridden = false;
     for (let p = Object.getPrototypeOf(self); p && p !== info.base.prototype && !overridden; p = Object.getPrototypeOf(p)) {
       overridden = own(p, method) || own(p, camel(method));
@@ -295,13 +297,19 @@
   }
   const noop = () => {};
 
+  const interpreted = natives.engine === 'quickjs' || natives.engine === 'hermes';
+
   function method(name, fn, vtable, type) {
-    const call = natives.gobjectMethod(fn);
-    if (typeof call !== 'function') return undefined;
     // a public function with a vfunc of the same name (gtk_widget_measure, GtkWidgetClass.measure)
-    if (!vtable || !natives.gobjectSlot(vtable, name)) return call;
+    const paired = vtable && natives.gobjectSlot(vtable, name);
+    // native code only asks for objects of JS classes: a wrapper costs these engines more than the call
+    if (paired && interpreted) {
+      return natives.gobjectMethod(fn, false, (self) => (self != null && self[registered] ? parentVfunc(self, name, vtable, type) : undefined));
+    }
+    const call = natives.gobjectMethod(fn);
+    if (typeof call !== 'function' || !paired) return call;
     return function (...args) {
-      const vfunc = parentVfunc(this, name, vtable, type);
+      const vfunc = this != null && this[registered] && parentVfunc(this, name, vtable, type);
       return vfunc ? vfunc(this, ...args) : call.apply(this, args);
     };
   }

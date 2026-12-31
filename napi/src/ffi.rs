@@ -2,7 +2,7 @@
 
 use crate::js::*;
 use crate::marshal::{self, CallCx, Mem};
-use crate::state::{state, State};
+use crate::state::{handle_of, state, Kind, State};
 use crate::platform::objects;
 use crate::sys::*;
 use libffi::raw;
@@ -27,6 +27,9 @@ pub struct CFunction {
     variadic_ret: Option<FastCall>,
     /// last closure passed per callback argument, with `State::closure_generation`
     callbacks: Box<[Cell<(*const ClosureData, u64)>]>,
+    /// method with a vfunc of the same name: the JS function giving the implementation
+    /// that `super` means for a receiver, if any (null for other functions)
+    parent_vfunc: Cell<napi_ref>,
 }
 
 impl std::ops::Deref for CFunction {
@@ -60,6 +63,7 @@ impl CFunction {
             state: st,
             variadic_ret,
             callbacks,
+            parent_vfunc: Cell::new(null_mut()),
         })
     }
 
@@ -182,6 +186,20 @@ impl CFunction {
         let result = unsafe { marshal::read(st, ret_ty, ret, Mem::Temp)? };
         cx.finish(st)?;
         Ok(result)
+    }
+
+    /// [`Self::call`] with the receiver as the first argument. An empty error: JS threw.
+    fn call_method(&self, st: &State, args: &[napi_value]) -> Result<napi_value, String> {
+        let js = st.js();
+        let parent_vfunc = self.parent_vfunc.get();
+        // objects of native classes are Pointers, those of JS classes struct views
+        if !parent_vfunc.is_null() && handle_of(js, args[0], Kind::Pointer).is_none() {
+            let vfunc = js.call(js.deref(parent_vfunc), js.undefined(), &args[..1]).map_err(|_| String::new())?;
+            if js.type_of(vfunc) == FUNCTION {
+                return js.call(vfunc, js.undefined(), args).map_err(|_| String::new());
+            }
+        }
+        self.call(st, args)
     }
 
     /// Variadic call in registers when the promoted arguments fit; `None` otherwise.
@@ -338,12 +356,12 @@ pub unsafe extern "C" fn c_method_callback(env: napi_env, info: napi_callback_in
     let function = &*(data as *const CFunction);
     let st = &*function.state;
     let result = if argc <= 15 {
-        function.call(st, &argv[..argc + 1])
+        function.call_method(st, &argv[..argc + 1])
     } else {
         let mut all = vec![null_mut(); argc + 1];
         napi_get_cb_info(env, info, &mut argc, all[1..].as_mut_ptr(), null_mut(), null_mut());
         all[0] = this;
-        function.call(st, &all)
+        function.call_method(st, &all)
     };
     match result {
         Ok(v) => v,
@@ -392,6 +410,21 @@ pub fn boolean_function_for(st: &State, id: MetaId) -> Result<Rc<CFunction>, Str
         *ret = Type::Bool;
     }
     let function = Rc::new(CFunction::new(st, meta.name(), address, signature, meta.is_variadic())?);
+    st.functions.borrow_mut().insert(key, function.clone());
+    Ok(function)
+}
+
+/// [`function_for`] with a [`CFunction::parent_vfunc`].
+pub fn paired_function_for(st: &State, id: MetaId, parent_vfunc: napi_value) -> Result<Rc<CFunction>, String> {
+    let key = id | 1 << 62;
+    if let Some(f) = st.functions.borrow().get(&key) {
+        return Ok(f.clone());
+    }
+    let meta = st.meta.meta_at(id).ok_or("unknown function")?;
+    let address = st.symbol(&meta)? as usize;
+    let function = CFunction::new(st, meta.name(), address, meta.signature().unwrap_or_default(), meta.is_variadic())?;
+    function.parent_vfunc.set(st.js().reference(parent_vfunc, 1));
+    let function = Rc::new(function);
     st.functions.borrow_mut().insert(key, function.clone());
     Ok(function)
 }

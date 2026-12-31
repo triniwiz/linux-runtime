@@ -85,6 +85,39 @@ const actions = new Actions();
 actions.add_action(action);
 eq([actions.get_action_enabled('go'), actions.get_action_enabled('none')], [0, 1], 'super in a class');
 
+// however the parent's method is reached, and however often: ES5 classes, a method saved before its class exists
+const { get_action_enabled } = GSimpleActionGroup.prototype;
+const Es5 = (function (_super) {
+  function Es5() {
+    return _super.call(this) || this;
+  }
+  Object.setPrototypeOf(Es5, _super);
+  Es5.prototype = Object.create(_super.prototype, { constructor: { value: Es5, writable: true, configurable: true } });
+  Es5.prototype.get_action_enabled = function (name) {
+    return _super.prototype.get_action_enabled.call(this, name) + 10;
+  };
+  Es5.interfaces = [GActionGroupInterface];
+  return Es5;
+})(GSimpleActionGroup);
+class Saved extends GSimpleActionGroup {
+  static interfaces = [GActionGroupInterface];
+  get_action_enabled(name) {
+    return get_action_enabled.call(this, name) + 20;
+  }
+}
+class Plain extends GSimpleActionGroup {}
+const plain = g_simple_action_group_new();
+const groups = [new Es5(), new Saved(), new Plain(), plain];
+for (const g of groups) g.add_action(action);
+const enabled = (g) => g.get_action_enabled('go');
+for (let i = 0; i < 20000; i++) {
+  const g = i & 3;
+  if (enabled(groups[g]) !== [11, 21, 1, 1][g]) throw new Error(`call ${i}: ${enabled(groups[g])}`);
+}
+eq(GSimpleActionGroup.prototype.get_action_enabled === get_action_enabled, true, 'classes leave the native method alone');
+eq(throws(() => plain.get_action_enabled()), 'Error', 'missing arguments throw');
+eq(throws(() => groups[0].get_action_enabled(Symbol('x'))) !== false, true, 'errors of the parent class reach the caller');
+
 // the parent's slot is empty: super does nothing
 class Quiet extends GObject {
   notify(pspec) {
