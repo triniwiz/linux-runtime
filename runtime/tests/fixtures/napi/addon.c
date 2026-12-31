@@ -349,6 +349,40 @@ static napi_value EchoBigInt(napi_env env, napi_callback_info info) {
   return r;
 }
 
+static napi_status PushBool(napi_env env, napi_value array, bool value) {
+  uint32_t n;
+  napi_value v;
+  napi_status status = napi_get_array_length(env, array, &n);
+  if (status == napi_ok) status = napi_get_boolean(env, value, &v);
+  return status == napi_ok ? napi_set_element(env, array, n, v) : status;
+}
+
+static napi_status PushHas(napi_env env, napi_value array, napi_value object, napi_value key) {
+  bool has, own;
+  napi_status status = napi_has_property(env, object, key, &has);
+  if (status == napi_ok) status = napi_has_own_property(env, object, key, &own);
+  if (status == napi_ok) status = PushBool(env, array, has);
+  return status == napi_ok ? PushBool(env, array, own) : status;
+}
+
+// Sets and deletes object[key]: whether it's there and its own before, in between and after, and the value read
+static napi_value KeyedProperty(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3], r, v;
+  bool deleted;
+  CHECK(napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  CHECK(napi_create_array(env, &r));
+  CHECK(PushHas(env, r, argv[0], argv[1]));
+  CHECK(napi_set_property(env, argv[0], argv[1], argv[2]));
+  CHECK(PushHas(env, r, argv[0], argv[1]));
+  CHECK(napi_get_property(env, argv[0], argv[1], &v));
+  CHECK(napi_delete_property(env, argv[0], argv[1], &deleted));
+  CHECK(PushBool(env, r, deleted));
+  CHECK(PushHas(env, r, argv[0], argv[1]));
+  CHECK(napi_set_element(env, r, 7, v));
+  return r;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
       {"add", NULL, Add, NULL, NULL, NULL, napi_default, NULL},
@@ -370,6 +404,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"holdUntilExit", NULL, HoldUntilExit, NULL, NULL, NULL, napi_default, NULL},
       {"arrayBuffersWithoutData", NULL, ArrayBuffersWithoutData, NULL, NULL, NULL, napi_default, NULL},
       {"echoBigInt", NULL, EchoBigInt, NULL, NULL, NULL, napi_default, NULL},
+      {"keyedProperty", NULL, KeyedProperty, NULL, NULL, NULL, napi_default, NULL},
   };
   napi_property_descriptor counter_props[] = {
       {"inc", NULL, CounterInc, NULL, NULL, NULL, napi_default_method, NULL},

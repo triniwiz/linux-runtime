@@ -1132,13 +1132,10 @@ napi_status napi_set_property(napi_env env,
     CHECK_ARG(env, value);
 
     JSValueRef exception{};
-    JSString key_str{ToJSString(env, key, &exception)};
-    CHECK_JSC(env, exception);
-
-    JSObjectSetProperty(
+    JSObjectSetPropertyForKey(
             env->context,
             ToJSObject(env, object),
-            key_str,
+            ToJSValue(key),
             ToJSValue(value),
             kJSPropertyAttributeNone,
             &exception);
@@ -1156,13 +1153,13 @@ napi_status napi_has_property(napi_env env,
     CHECK_ARG(env, key);
 
     JSValueRef exception{};
-    JSString key_str{ToJSString(env, key, &exception)};
-    CHECK_JSC(env, exception);
-
-    *result = JSObjectHasProperty(
+    *result = JSObjectHasPropertyForKey(
             env->context,
             ToJSObject(env, object),
-            key_str);
+            ToJSValue(key),
+            &exception);
+    CHECK_JSC(env, exception);
+
     return napi_ok;
 }
 
@@ -1175,13 +1172,10 @@ napi_status napi_get_property(napi_env env,
     CHECK_ARG(env, result);
 
     JSValueRef exception{};
-    JSString key_str{ToJSString(env, key, &exception)};
-    CHECK_JSC(env, exception);
-
-    *result = ToNapi(JSObjectGetProperty(
+    *result = ToNapi(JSObjectGetPropertyForKey(
             env->context,
             ToJSObject(env, object),
-            key_str,
+            ToJSValue(key),
             &exception));
     CHECK_JSC(env, exception);
 
@@ -1196,13 +1190,10 @@ napi_status napi_delete_property(napi_env env,
     CHECK_ARG(env, result);
 
     JSValueRef exception{};
-    JSString key_str{ToJSString(env, key, &exception)};
-    CHECK_JSC(env, exception);
-
-    *result = JSObjectDeleteProperty(
+    *result = JSObjectDeletePropertyForKey(
             env->context,
             ToJSObject(env, object),
-            key_str,
+            ToJSValue(key),
             &exception);
     CHECK_JSC(env, exception);
 
@@ -1214,13 +1205,15 @@ napi_value object,
         napi_value key,
 bool* result) {
 CHECK_ENV(env);
+CHECK_ARG(env, object);
+CHECK_ARG(env, key);
 CHECK_ARG(env, result);
 
 napi_value global{}, object_ctor{}, function{}, value{};
 CHECK_NAPI(napi_get_global(env, &global));
 CHECK_NAPI(napi_get_named_property(env, global, "Object", &object_ctor));
 CHECK_NAPI(napi_get_named_property(env, object_ctor, "hasOwnProperty", &function));
-CHECK_NAPI(napi_call_function(env, object_ctor, function, 0, nullptr, &value));
+CHECK_NAPI(napi_call_function(env, object, function, 1, &key, &value));
 *result = JSValueToBoolean(env->context, ToJSValue(value));
 
 return napi_ok;
