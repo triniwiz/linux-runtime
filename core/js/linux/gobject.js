@@ -276,7 +276,7 @@
   // A JS class's override of `method` between the instance and its native base: reaching
   // the base's method then means super, the parent class's implementation of the vfunc.
   const parents = new Map();
-  function parentVfunc(self, method, S) {
+  function parentVfunc(self, method, S, type) {
     const info = self != null && classes.get(self.constructor);
     if (!info) return undefined;
     let overridden = false;
@@ -284,19 +284,24 @@
       overridden = own(p, method) || own(p, camel(method));
     }
     if (!overridden) return undefined;
-    const key = `${info.baseType}:${method}`;
-    if (!parents.has(key)) parents.set(key, view(S, g_type_class_ref(info.baseType))[method] || noop);
+    const key = `${info.baseType}:${type}:${method}`;
+    if (!parents.has(key)) {
+      const klass = g_type_class_ref(info.baseType);
+      // an interface's vfuncs are in a table of their own, null when the base doesn't implement it
+      const table = fundamentalOf(type) === G.INTERFACE ? g_type_interface_peek(klass, type) : klass;
+      parents.set(key, table && (view(S, table)[method] || noop));
+    }
     return parents.get(key);
   }
   const noop = () => {};
 
-  function method(name, fn, vtable) {
+  function method(name, fn, vtable, type) {
     const call = natives.gobjectMethod(fn);
     if (typeof call !== 'function') return undefined;
     // a public function with a vfunc of the same name (gtk_widget_measure, GtkWidgetClass.measure)
     if (!vtable || !natives.gobjectSlot(vtable, name)) return call;
     return function (...args) {
-      const vfunc = parentVfunc(this, name, vtable);
+      const vfunc = parentVfunc(this, name, vtable, type);
       return vfunc ? vfunc(this, ...args) : call.apply(this, args);
     };
   }
@@ -321,7 +326,7 @@
     const add = (type, vtable, skip) => {
       for (const [m, fn] of natives.gobjectMethods(g_type_name(type))) {
         if (reservedMethods.has(m) || skip(m)) continue;
-        const f = method(m, fn, vtable);
+        const f = method(m, fn, vtable, type);
         if (f) define(proto, m, f);
       }
     };
