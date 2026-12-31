@@ -219,6 +219,8 @@ pub struct GObjects {
     /// instances in dispose: tracking them again would resurrect them
     disposing: RefCell<Vec<usize>>,
     signals: RefCell<HashMap<(GType, String), Rc<gobj::SignalInfo>>>,
+    /// connected signal handlers: closure data -> instance
+    connected: RefCell<HashMap<usize, usize, nativescript_core::native::FxBuildHasher>>,
     host: OnceCell<&'static Host>,
     /// toggle-reference data of native classes' instances
     native: OnceCell<&'static ClassDef>,
@@ -691,9 +693,28 @@ pub fn shutdown(st: &State) {
     if let Some(host) = st.platform.gobjects.host.get() {
         host.alive.store(false, std::sync::atomic::Ordering::Release);
     }
-    st.platform.gobjects.instances.borrow_mut().clear();
+    let gobjects = &st.platform.gobjects;
+    // the process outlives a worker, and so do GTypes and objects shared with other threads
+    let worker = st.parent.borrow().is_some();
+    if worker {
+        gobj::restore_vfuncs(gobjects.classes.borrow().iter().map(|c| c.def));
+        for (closure, instance) in std::mem::take(&mut *gobjects.connected.borrow_mut()) {
+            gobj::disconnect_data(instance, closure);
+        }
+        // JS run by a destructor would find objects released before it
+        st.stop_callbacks();
+    }
+    // taken out first: releasing an object can run code that looks instances up
+    let instances = std::mem::take(&mut *gobjects.instances.borrow_mut());
     signals::reset_weak_handlers(st);
     COLLECTED.with(|c| c.borrow_mut().clear());
+    for (address, entry) in instances {
+        let data = entry.def as *const ClassDef as *mut std::ffi::c_void;
+        drop(entry);
+        if worker {
+            unsafe { gobj::g_object_remove_toggle_ref(address as _, gobj::toggle_notify, data) };
+        }
+    }
 }
 
 pub fn enter_dispose(st: &State, address: usize) {
@@ -1120,6 +1141,7 @@ unsafe extern "C" fn handler_finalized(data: *mut std::ffi::c_void, _closure: *m
             let key = v8::Number::new(scope, closure as f64);
             handlers.delete(scope, key.into());
         }
+        st.platform.gobjects.connected.borrow_mut().remove(&closure);
         signals::release_handler(st, closure);
     });
 }
@@ -1167,6 +1189,7 @@ fn connect<'s>(scope: &mut v8::PinScope<'s, '_>, args: Args<'s>, mut rv: Rv<'s>)
     }
     let instance_ref = if owner.is_some() { instance } else { 0 };
     let notify = Box::into_raw(Box::new(HandlerNotify { host: host(&st), closure, instance: instance_ref }));
+    st.platform.gobjects.connected.borrow_mut().insert(closure, instance);
     let id = gobj::connect_closure(instance, signal, signals::handler_marshal, closure, handler_finalized, notify as usize, after);
     rv.set(v8::Number::new(scope, id as f64).into());
 }

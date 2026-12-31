@@ -220,6 +220,8 @@ pub struct GObjects {
     adopting: RefCell<Vec<napi_ref>>,
     disposing: RefCell<Vec<usize>>,
     signals: RefCell<HashMap<(GType, String), Rc<gobj::SignalInfo>>>,
+    /// connected signal handlers: closure data -> (instance, C function)
+    connected: RefCell<HashMap<usize, (usize, usize), nativescript_core::native::FxBuildHasher>>,
     host: OnceCell<&'static Host>,
     /// own property of registered classes holding their index
     key: OnceCell<napi_ref>,
@@ -729,13 +731,31 @@ pub fn drain(st: &State) {
 }
 
 /// The runtime goes: its classes stop calling into it, and its JS objects let go.
+#[cfg(feature = "engine")]
 pub fn shutdown(st: &State) {
     if let Some(host) = st.platform.gobjects.host.get() {
         host.alive.store(false, std::sync::atomic::Ordering::Release);
     }
     let js = st.js();
-    for (_, e) in st.platform.gobjects.instances.borrow_mut().drain() {
+    let gobjects = &st.platform.gobjects;
+    // the process outlives a worker, and so do GTypes and objects shared with other threads
+    let worker = st.host.parent.is_some();
+    if worker {
+        gobj::restore_vfuncs(gobjects.classes.borrow().iter().map(|c| c.def));
+        for (instance, code) in std::mem::take(&mut *gobjects.connected.borrow_mut()).into_values() {
+            gobj::disconnect_code(instance, code);
+        }
+        // JS run by a destructor would find objects released before it
+        st.callbacks_stopped.set(true);
+    }
+    // taken out first: releasing an object can run code that looks instances up
+    let instances = std::mem::take(&mut *gobjects.instances.borrow_mut());
+    for (address, e) in instances {
         js.delete_ref(e.object);
+        if worker {
+            let data = e.def as *const ClassDef as *mut c_void;
+            unsafe { gobj::g_object_remove_toggle_ref(address as _, gobj::toggle_notify, data) };
+        }
     }
     COLLECTED.with(|c| c.borrow_mut().clear());
 }
@@ -1136,6 +1156,7 @@ unsafe extern "C" fn handler_finalized(data: *mut c_void, _closure: *mut c_void)
             let mut deleted = false;
             unsafe { napi_delete_property(js.0, handlers, js.string(&closure.to_string()), &mut deleted) };
         }
+        st.platform.gobjects.connected.borrow_mut().remove(&closure);
         release_handler(st, closure);
     });
 }
@@ -1165,6 +1186,9 @@ unsafe extern "C" fn handler(env: napi_env, info: napi_callback_info) -> napi_va
     };
     if let Some(handlers) = owner.and_then(|o| handlers(st, o, true)) {
         js.set(handlers, &closure.to_string(), argv[0]);
+    }
+    if instance != 0 {
+        st.platform.gobjects.connected.borrow_mut().insert(closure, (instance, code));
     }
     let instance = if owner.is_some() { instance } else { 0 };
     let notify = Box::into_raw(Box::new(HandlerNotify { host: host(st), closure, instance }));
