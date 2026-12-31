@@ -125,18 +125,38 @@ impl Strings {
         }
     }
 
-    /// UTF-8 copy of Latin-1 characters, `None` if it doesn't fit.
+    /// UTF-8 copy of a V8 string's Latin-1 characters, `None` if it doesn't fit.
+    ///
+    /// # Safety
+    /// `chars` can be read up to a multiple of 8 bytes, as V8 pads its objects.
     #[inline]
-    fn push_latin1(&mut self, chars: &[u8]) -> Option<u64> {
+    unsafe fn push_latin1(&mut self, chars: &[u8]) -> Option<u64> {
         let n = chars.len();
-        if self.used + 2 * n + 1 > STRINGS {
+        // whole words, and up to 2 bytes per character when some aren't ASCII
+        if self.used + 2 * n + 8 > STRINGS {
             return None;
         }
         let start = unsafe { self.buf.as_mut_ptr().add(self.used) as *mut u8 };
         let mut len = n;
-        if chars.is_ascii() {
-            unsafe { std::ptr::copy_nonoverlapping(chars.as_ptr(), start, n) };
-        } else {
+        // short strings by words: a memcpy call costs more than the copy
+        let (from, to) = (chars.as_ptr() as *const u64, start as *mut u64);
+        let mut all = 0;
+        for i in 0..n / 8 {
+            unsafe {
+                let word = from.add(i).read_unaligned();
+                all |= word;
+                to.add(i).write_unaligned(word);
+            }
+        }
+        if n % 8 != 0 {
+            let used = u64::MAX >> (64 - 8 * (n % 8));
+            unsafe {
+                let word = from.add(n / 8).read_unaligned() & used;
+                all |= word;
+                to.add(n / 8).write_unaligned(word);
+            }
+        }
+        if all & 0x8080_8080_8080_8080 != 0 {
             len = 0;
             for &c in chars {
                 if c < 0x80 {
@@ -229,6 +249,11 @@ pub fn simple_arg(
                 return Some(kind.extend(n as i64) as u64);
             }
         } else if matches!(kind, ValueKind::Pointer | ValueKind::CString) {
+            if kind == ValueKind::CString {
+                if let Some(p) = l.latin1(v).and_then(|chars| unsafe { strings.push_latin1(chars) }) {
+                    return Some(p);
+                }
+            }
             if let Some(a) = l.pointer(v) {
                 return Some(a as u64);
             }
@@ -305,7 +330,7 @@ fn simple_arg_general(
             Value::Pointer(a) => Some(a as u64),
             Value::FlatString if kind == ValueKind::CString => {
                 match layout.and_then(|l| l.latin1(v)) {
-                    Some(chars) => strings.push_latin1(chars),
+                    Some(chars) => unsafe { strings.push_latin1(chars) },
                     None => strings.push(unsafe { &*isolate }, v),
                 }
             }

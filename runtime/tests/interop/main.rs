@@ -345,3 +345,38 @@ fn optimized_fast_calls() {
       interop.free(hello);
     "#);
 }
+
+#[test]
+fn strings_of_every_length() {
+    run(r##"
+      // char* arguments: every length and non-ASCII position around a machine word, and around the size of the stack copy
+      const encoder = new TextEncoder();
+      const received = (text) => {
+        const copy = strdup(text);
+        const bytes = encoder.encode(text);
+        // up to the first NUL, as C reads it
+        const end = bytes.indexOf(0) < 0 ? bytes.length : bytes.indexOf(0);
+        const seen = new Uint8Array(interop.bufferFromData(copy, end + 1));
+        const same = seen[end] === 0 && strlen(text) === end && bytes.subarray(0, end).every((b, i) => seen[i] === b);
+        free(copy);
+        return same;
+      };
+      const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN';
+      const texts = [];
+      for (let n = 0; n <= alphabet.length; n++) {
+        const text = alphabet.slice(0, n);
+        texts.push(text);
+        for (let i = 0; i < n; i++) for (const c of ['\x7f', '\x80', '\xff', '\0', '\u4e16']) texts.push(text.slice(0, i) + c + text.slice(i + 1));
+      }
+      for (const n of [499, 500, 507, 508, 509, 510, 511, 512, 513, 1000, 1015, 1023, 1024, 1025, 5000]) texts.push('x'.repeat(n), 'x'.repeat(n - 1) + 'é', 'é'.repeat(n));
+      for (let round = 0; round < 3; round++) {
+        const wrong = texts.filter((text) => !received(text));
+        eq(wrong.slice(0, 3), [], 'strings reach C unchanged');
+      }
+      // two in one call
+      for (let n = 0; n <= 520; n += n < 40 ? 1 : 32) {
+        const [a, b] = ['x'.repeat(n), 'é'.repeat(n >> 1)];
+        eq([strcmp(a + 'a', a + 'b') < 0, strcmp(a, `${a}`), strcmp(b, 'é'.repeat(n >> 1)), strcmp(b + a, b + a + 'c') < 0], [true, 0, 0, true], `two strings of ${n}`);
+      }
+    "##);
+}
