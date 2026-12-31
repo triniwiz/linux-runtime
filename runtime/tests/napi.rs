@@ -67,6 +67,10 @@ fn addon() {
             },
             "arrayBuffersWithoutData": [0, 16, 0],
             "bigints": [true, true, true, true],
+            "keys": [
+                [true, false, true, true, true, true, false, "v"],
+                [true, false, true, true, true, true, false, "v"]
+            ],
             "zeroCopy": ["zero-copy", "Zero-copy"],
             "sum": [6, 99],
             "reference": { "kept": true },

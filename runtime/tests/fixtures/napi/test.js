@@ -14,6 +14,8 @@ results.typeTag = [c, fromNative, {}, Object.create(c)].map(addon.isCounter);
 results.wrapSemantics = addon.wrapSemantics();
 results.arrayBuffersWithoutData = addon.arrayBuffersWithoutData();
 results.bigints = [0n, -1n, 2n ** 64n - 1n, -(2n ** 130n) - 7n].map((v) => addon.echoBigInt(v) === v);
+const key = Symbol('key');
+results.keys = ['key', key].map((k) => addon.keyedProperty(Object.create({ [k]: 1 }), k, 'v'));
 addon.holdUntilExit();
 const ext = addon.externalBuffer();
 const before = new TextDecoder().decode(ext);
