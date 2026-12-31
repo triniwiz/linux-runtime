@@ -187,10 +187,7 @@
   function typeName(cls) {
     let name = String(option(cls, 'name', 'GTypeName', 'name') ?? (cls.name || 'JSObject'));
     name = name.replace(/[^A-Za-z0-9_+-]/g, '_');
-    if (!/^[A-Za-z_]/.test(name) || name.length < 3) name = `JS_${name}`;
-    let unique = name;
-    for (let n = 2; g_type_from_name(unique); n++) unique = `${name}_${n}`;
-    return unique;
+    return /^[A-Za-z_]/.test(name) && name.length >= 3 ? name : `JS_${name}`;
   }
 
   // Registers a JS class (and its JS ancestors): false when it doesn't derive from a GObject class.
