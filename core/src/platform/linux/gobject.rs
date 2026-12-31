@@ -3,8 +3,8 @@
 //! Vtable slots hold C function pointers the engine made for the class's methods.
 
 use super::glib::gpointer;
-use std::ffi::{c_char, CStr};
-use std::sync::OnceLock;
+use std::ffi::{c_char, CStr, CString};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub type GType = usize;
 
@@ -352,8 +352,8 @@ fn is_final(gtype: GType) -> bool {
         && unsafe { g_type_test_flags(gtype, 1 << 6) } != 0
 }
 
-/// Registers `name` deriving from `parent`, implemented by `def` (kept for the
-/// process's lifetime, as GTypes are).
+/// Registers `name`, or `name_2` and so on when it's taken, deriving from `parent`, implemented
+/// by `def` (kept for the process's lifetime, as GTypes are).
 pub fn register(parent: GType, name: &CStr, def: ClassDef) -> Result<GType, String> {
     let parent_name = || unsafe { CStr::from_ptr(g_type_name(parent)) }.to_string_lossy().into_owned();
     if is_final(parent) {
@@ -376,7 +376,19 @@ pub fn register(parent: GType, name: &CStr, def: ClassDef) -> Result<GType, Stri
         instance_init: 0,
         value_table: 0,
     };
-    let gtype = unsafe { g_type_register_static(parent, name.as_ptr(), &info, 0) };
+    // workers register classes too: a name found free has to stay free until it's taken
+    static NAMES: Mutex<()> = Mutex::new(());
+    let gtype = {
+        let _lock = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut unique = name.to_owned();
+        for n in 2.. {
+            if type_from_name(&unique) == 0 {
+                break;
+            }
+            unique = CString::new(format!("{}_{n}", name.to_string_lossy())).unwrap();
+        }
+        unsafe { g_type_register_static(parent, unique.as_ptr(), &info, 0) }
+    };
     if gtype == 0 {
         return Err(format!("GLib refused to register {}", name.to_string_lossy()));
     }
