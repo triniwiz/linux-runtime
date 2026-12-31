@@ -1,11 +1,18 @@
 use nativescript_runtime::{MetaFile, Runtime};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 mod common;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/napi")
+}
+
+/// Built once: the tests run at the same time, and one would load what another is still writing.
+fn addon_path() -> Option<PathBuf> {
+    static ADDON: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ADDON.get_or_init(build_addon).clone()
 }
 
 /// On HarmonyOS harmonyos/scripts/test.sh builds it.
@@ -37,7 +44,7 @@ fn build_addon() -> Option<PathBuf> {
 #[test]
 fn addon() {
     let meta = common::metadata();
-    if !meta.exists() || build_addon().is_none() {
+    if !meta.exists() || addon_path().is_none() {
         eprintln!("skipping: metadata, addon or C compiler missing");
         return;
     }
@@ -84,7 +91,7 @@ fn addon() {
 #[test]
 fn terminated_worker_drops_queued_addon_calls() {
     let meta = common::metadata();
-    let Some(addon) = build_addon().filter(|_| meta.exists()) else {
+    let Some(addon) = addon_path().filter(|_| meta.exists()) else {
         eprintln!("skipping: metadata, addon or C compiler missing");
         return;
     };
