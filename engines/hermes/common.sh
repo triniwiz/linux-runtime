@@ -28,6 +28,12 @@ hermes_source() {
     grep -q 'const auto &ref = finalizers_.begin();' "$NODE_API" &&
         perl -0pi -e 's/const auto &ref = finalizers_\.begin\(\);\n(\s*)\(\*ref\)->invokeFinalizerFromGC\(\);/NodeApiReference *ref = *finalizers_.begin();\n$1finalizers_.erase(finalizers_.begin());\n$1ref->invokeFinalizerFromGC();/' "$NODE_API"
     grep -q 'const auto &ref = finalizers_.begin();' "$NODE_API" && { echo "finalizer holder patch failed" >&2; exit 1; }
+    # creating a view can move its buffer, so hold it by handle instead of by pointer
+    grep -q 'vm::JSArrayBuffer \*buffer,' "$NODE_API" &&
+        perl -0pi -e 's/vm::JSArrayBuffer \*buffer,/vm::Handle<vm::JSArrayBuffer> buffer,/g;
+            s/vm::JSArrayBuffer \*buffer =\s*vm::dyn_vmcast_or_null<vm::JSArrayBuffer>\(\*phv\(arrayBuffer\)\);\s*RETURN_STATUS_IF_FALSE\(buffer != nullptr, napi_invalid_arg\);/RETURN_STATUS_IF_FALSE(\n      vm::vmisa<vm::JSArrayBuffer>(*phv(arrayBuffer)), napi_invalid_arg);\n  vm::Handle<vm::JSArrayBuffer> buffer =\n      asHandle<vm::JSArrayBuffer>(arrayBuffer);/g;
+            s/(setBuffer\(\s*runtime_,\s*result->get\(\),\s*|setBuffer\(env->runtime_, )buffer,/$1*buffer,/g' "$NODE_API"
+    grep -qE 'vm::JSArrayBuffer \*buffer,|setBuffer\(env->runtime_, buffer,' "$NODE_API" && { echo "view buffer patch failed" >&2; exit 1; }
     # finalizers of collected napi_wrap objects only run when GC happens inside a Node-API scope,
     # else they wait for the environment's shutdown: let the host run them from its event loop
     grep -q runPendingFinalizers "$NODE_API" || cat >> "$NODE_API" <<'CPP'

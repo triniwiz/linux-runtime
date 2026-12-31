@@ -16,6 +16,7 @@ Patches applied to the source:
 
 - `include(CTest)`: CMake module names are case sensitive off Windows
 - the global object's prototype may change: metadata globals resolve through a Proxy there
+- typed arrays and DataViews made through Node-API keep their buffer when the garbage collector moves it
 
 `build.rs` links `libhermes.a` from `vendor/<arch>` (or `NS_HERMES_DIR`) whole, so the executable
 exports `napi_*` to addons like the other engines, and copies `hermesc` next to it. The
