@@ -56,6 +56,35 @@ calls.length = 0;
 app.activate();
 eq(calls, ['js'], 'a method a JS class overrides is its override');
 
+// a vfunc of an interface the parent implements, with the interface declared again and without
+const group = (interfaces) => {
+  const cls = GSimpleActionGroup.extend({
+    interfaces,
+    get_action_enabled(name) {
+      calls.push(name);
+      return this.super.get_action_enabled(name);
+    },
+  });
+  const g = new cls();
+  g.add_action(action);
+  return g;
+};
+calls.length = 0;
+for (const g of [group([]), group([GActionGroupInterface])]) {
+  eq([g.get_action_enabled('go'), g.get_action_enabled('none')], [1, 0], 'super of an interface vfunc');
+}
+eq(calls, ['go', 'none', 'go', 'none'], 'each override ran once');
+calls.length = 0;
+eq([g_action_group_get_action_enabled(group([GActionGroupInterface]), 'go'), calls], [1, ['go']], 'called from C');
+class Actions extends GSimpleActionGroup {
+  get_action_enabled(name) {
+    return super.get_action_enabled(name) ? 0 : 1;
+  }
+}
+const actions = new Actions();
+actions.add_action(action);
+eq([actions.get_action_enabled('go'), actions.get_action_enabled('none')], [0, 1], 'super in a class');
+
 // the parent's slot is empty: super does nothing
 class Quiet extends GObject {
   notify(pspec) {
