@@ -10,13 +10,14 @@ use crate::types::TypeTag;
 use crate::{flags, hash::string_hash, Meta, MetaFile, MetaKind, Offset, Type};
 use std::collections::{HashMap, HashSet};
 
-/// C APIs the runtime's own JS (core/js/prelude.js) calls, never filtered out.
+/// C APIs the runtime's own JS (core/js) calls, never filtered out.
 pub const RUNTIME_SYMBOLS: &[&str] = &[
     "g_signal_connect_data",
     "g_signal_lookup",
     "g_signal_query",
     "g_type_fundamental",
     "_GSignalQuery",
+    "OH_ArkUI_GetNodeContentFromNapiValue",
 ];
 
 #[derive(Debug, Clone)]
