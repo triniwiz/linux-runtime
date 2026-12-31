@@ -120,6 +120,11 @@ impl State {
 
     /// The context, read through its Global's slot (no new handle).
     #[inline]
+    /// Callbacks from C return without running JS from here on.
+    pub fn stop_callbacks(&self) {
+        self.context_slot.set(std::ptr::null());
+    }
+
     pub fn context_local<'s>(&self) -> Option<v8::Local<'s, v8::Context>> {
         let slot = self.context_slot.get();
         // SAFETY: a Local is a pointer to a handle slot

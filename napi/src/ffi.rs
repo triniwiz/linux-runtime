@@ -635,6 +635,9 @@ unsafe fn invoke_js(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void
         0,
         data.ret_size.max(std::mem::size_of::<usize>()),
     );
+    if st.callbacks_stopped.get() {
+        return;
+    }
     let mut scope = null_mut();
     napi_open_handle_scope(js.0, &mut scope);
     let function = js.deref(data.function);

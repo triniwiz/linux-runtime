@@ -123,6 +123,17 @@ extern "C" {
     fn g_object_interface_find_property(iface: gpointer, name: *const c_char) -> gpointer;
     fn g_type_default_interface_ref(type_: GType) -> gpointer;
     fn g_type_class_peek(type_: GType) -> gpointer;
+    fn g_type_interface_peek(class: gpointer, iface: GType) -> gpointer;
+    fn g_type_default_interface_peek(type_: GType) -> gpointer;
+    fn g_signal_handlers_disconnect_matched(
+        instance: gpointer,
+        mask: u32,
+        id: u32,
+        detail: u32,
+        closure: gpointer,
+        func: gpointer,
+        data: gpointer,
+    ) -> u32;
     fn g_param_spec_get_redirect_target(pspec: gpointer) -> gpointer;
     fn g_signal_newv(
         name: *const c_char,
@@ -432,6 +443,45 @@ unsafe fn write_slots(memory: gpointer, slots: &[Slot]) {
     }
 }
 
+unsafe fn copy_slots(from: gpointer, to: gpointer, slots: &[Slot]) {
+    for slot in slots {
+        unsafe {
+            let code = ((from as usize + slot.offset) as *const usize).read_unaligned();
+            ((to as usize + slot.offset) as *mut usize).write_unaligned(code);
+        }
+    }
+}
+
+/// Gives the vfuncs of an engine's classes their parent class's implementations: the
+/// engine goes, while GTypes and maybe some instances stay. `defs`: parents first.
+pub fn restore_vfuncs(defs: impl Iterator<Item = &'static ClassDef>) {
+    for def in defs {
+        let parent = unsafe { g_type_class_peek(g_type_parent(def.gtype())) };
+        let class = unsafe { g_type_class_peek(def.gtype()) };
+        if class.is_null() || parent.is_null() {
+            continue;
+        }
+        // a class starts as a copy of its parent, JS vfuncs included
+        let mut gtype = def.gtype();
+        while let Some(ancestor) = class_def(gtype) {
+            unsafe { copy_slots(parent, class, &ancestor.vfuncs) };
+            for iface in &ancestor.interfaces {
+                unsafe {
+                    let vtable = g_type_interface_peek(class, iface.gtype);
+                    let mut from = g_type_interface_peek(parent, iface.gtype);
+                    if from.is_null() {
+                        from = g_type_default_interface_peek(iface.gtype);
+                    }
+                    if !vtable.is_null() && !from.is_null() {
+                        copy_slots(from, vtable, &iface.slots);
+                    }
+                }
+            }
+            gtype = unsafe { g_type_parent(gtype) };
+        }
+    }
+}
+
 unsafe extern "C" fn class_init(klass: gpointer, data: gpointer) {
     let def = unsafe { &*(data as *const ClassDef) };
     let object_class = unsafe { &mut *(klass as *mut GObjectClass) };
@@ -586,6 +636,18 @@ pub fn connect_closure(
         g_closure_add_finalize_notifier(closure, notify_data as gpointer, notify);
         g_signal_connect_closure_by_id(instance as gpointer, id, detail, closure, after as i32)
     }
+}
+
+/// Disconnects the handler of `instance` whose closure has this `data`.
+pub fn disconnect_data(instance: usize, data: usize) {
+    const MATCH_DATA: u32 = 1 << 4;
+    unsafe { g_signal_handlers_disconnect_matched(instance as gpointer, MATCH_DATA, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), data as gpointer) };
+}
+
+/// Disconnects the handler of `instance` that calls the C function `code`.
+pub fn disconnect_code(instance: usize, code: usize) {
+    const MATCH_FUNC: u32 = 1 << 3;
+    unsafe { g_signal_handlers_disconnect_matched(instance as gpointer, MATCH_FUNC, 0, 0, std::ptr::null_mut(), code as gpointer, std::ptr::null_mut()) };
 }
 
 /// The `data` of a closure made by [`connect_closure`].
