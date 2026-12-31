@@ -40,3 +40,11 @@ eq(new TextDecoder('ascii').decode(new Uint8Array([0x80, 0xe9])), '€é', 'wind
 eq(errorOf(() => new TextDecoder('utf-16le', { fatal: true }).decode(new Uint8Array([0x00, 0xd8]))), 'TypeError: The encoded data was not valid for encoding utf-16le', 'fatal utf-16');
 eq(Array.from(new TextEncoder().encode('\ud800')), [0xef, 0xbf, 0xbd], 'lone surrogate encodes as U+FFFD');
 eq(new TextEncoder().encodeInto('€€', new Uint8Array(4)), { read: 1, written: 3 }, 'encodeInto never splits a character');
+
+// Hermes: a garbage collection while an array was made left it pointing at its buffer's old place
+const kept = [];
+for (let i = 0; i < 100000; i++) {
+  const old = kept[i % 1000];
+  if (old && !(old.length === 6 && old.buffer.byteLength === 6 && new TextDecoder().decode(old) === String(100000 + i - 1000))) throw new Error(`array ${i - 1000} changed`);
+  kept[i % 1000] = new TextEncoder().encode(String(100000 + i));
+}
