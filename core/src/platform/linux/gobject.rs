@@ -3,7 +3,7 @@
 //! Vtable slots hold C function pointers the engine made for the class's methods.
 
 use super::glib::gpointer;
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_long, c_ulong, CStr, CString};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub type GType = usize;
@@ -152,7 +152,7 @@ extern "C" {
     fn g_closure_new_simple(size: u32, data: gpointer) -> gpointer;
     fn g_closure_set_marshal(closure: gpointer, marshal: Marshal);
     fn g_closure_add_finalize_notifier(closure: gpointer, data: gpointer, notify: ClosureNotify);
-    fn g_signal_connect_closure_by_id(instance: gpointer, id: u32, detail: u32, closure: gpointer, after: i32) -> u64;
+    fn g_signal_connect_closure_by_id(instance: gpointer, id: u32, detail: u32, closure: gpointer, after: i32) -> c_ulong;
     fn g_signal_emitv(params: *const GValue, id: u32, detail: u32, ret: *mut GValue);
     pub fn g_object_new_with_properties(
         type_: GType,
@@ -172,8 +172,8 @@ extern "C" {
     fn g_value_set_uchar(v: *mut GValue, x: u8);
     fn g_value_set_int(v: *mut GValue, x: i32);
     fn g_value_set_uint(v: *mut GValue, x: u32);
-    fn g_value_set_long(v: *mut GValue, x: i64);
-    fn g_value_set_ulong(v: *mut GValue, x: u64);
+    fn g_value_set_long(v: *mut GValue, x: c_long);
+    fn g_value_set_ulong(v: *mut GValue, x: c_ulong);
     fn g_value_set_int64(v: *mut GValue, x: i64);
     fn g_value_set_uint64(v: *mut GValue, x: u64);
     fn g_value_set_float(v: *mut GValue, x: f32);
@@ -191,8 +191,8 @@ extern "C" {
     fn g_value_get_uchar(v: *const GValue) -> u8;
     fn g_value_get_int(v: *const GValue) -> i32;
     fn g_value_get_uint(v: *const GValue) -> u32;
-    fn g_value_get_long(v: *const GValue) -> i64;
-    fn g_value_get_ulong(v: *const GValue) -> u64;
+    fn g_value_get_long(v: *const GValue) -> c_long;
+    fn g_value_get_ulong(v: *const GValue) -> c_ulong;
     fn g_value_get_int64(v: *const GValue) -> i64;
     fn g_value_get_uint64(v: *const GValue) -> u64;
     fn g_value_get_float(v: *const GValue) -> f32;
@@ -646,7 +646,7 @@ pub fn connect_closure(
         let closure = g_closure_new_simple(std::mem::size_of::<GClosure>() as u32, data as gpointer);
         g_closure_set_marshal(closure, marshal);
         g_closure_add_finalize_notifier(closure, notify_data as gpointer, notify);
-        g_signal_connect_closure_by_id(instance as gpointer, id, detail, closure, after as i32)
+        g_signal_connect_closure_by_id(instance as gpointer, id, detail, closure, after as i32) as u64
     }
 }
 
@@ -771,8 +771,8 @@ pub unsafe fn read<'a>(value: *const GValue) -> Val<'a> {
             G_TYPE_UCHAR => Val::I64(g_value_get_uchar(value) as i64),
             G_TYPE_INT => Val::I64(g_value_get_int(value) as i64),
             G_TYPE_UINT => Val::I64(g_value_get_uint(value) as i64),
-            G_TYPE_LONG => Val::I64(g_value_get_long(value)),
-            G_TYPE_ULONG => Val::U64(g_value_get_ulong(value)),
+            G_TYPE_LONG => Val::I64(g_value_get_long(value) as i64),
+            G_TYPE_ULONG => Val::U64(g_value_get_ulong(value) as u64),
             G_TYPE_INT64 => Val::I64(g_value_get_int64(value)),
             G_TYPE_UINT64 => Val::U64(g_value_get_uint64(value)),
             G_TYPE_FLOAT => Val::F64(g_value_get_float(value) as f64),
@@ -847,10 +847,10 @@ pub unsafe fn write(value: *mut GValue, v: In) -> Result<(), String> {
             G_TYPE_UCHAR => g_value_set_uchar(value, v.int() as u8),
             G_TYPE_INT => g_value_set_int(value, v.int() as i32),
             G_TYPE_UINT => g_value_set_uint(value, v.int() as u32),
-            G_TYPE_LONG => g_value_set_long(value, v.int()),
+            G_TYPE_LONG => g_value_set_long(value, v.int() as c_long),
             G_TYPE_ULONG => g_value_set_ulong(value, match v {
-                In::BigUint(n) => n,
-                ref other => other.int() as u64,
+                In::BigUint(n) => n as c_ulong,
+                ref other => other.int() as c_ulong,
             }),
             G_TYPE_INT64 => g_value_set_int64(value, v.int()),
             G_TYPE_UINT64 => g_value_set_uint64(value, match v {
@@ -1081,6 +1081,7 @@ fn carries(value: GType, ty: &crate::metadata::Type, result: bool) -> bool {
         G_TYPE_CHAR | G_TYPE_UCHAR | G_TYPE_INT | G_TYPE_UINT | G_TYPE_ENUM | G_TYPE_FLAGS => {
             matches!(ty, Type::Char | Type::UChar | Type::Short | Type::UShort | Type::Int | Type::UInt)
         }
+        G_TYPE_LONG | G_TYPE_ULONG if std::mem::size_of::<c_long>() == 4 => matches!(ty, Type::Int | Type::UInt),
         G_TYPE_LONG | G_TYPE_ULONG | G_TYPE_INT64 | G_TYPE_UINT64 => {
             matches!(ty, Type::Long | Type::ULong | Type::LongLong | Type::ULongLong)
         }

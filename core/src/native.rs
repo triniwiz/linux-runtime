@@ -365,7 +365,7 @@ impl Native {
         })
     }
 
-    /// C layout of a type on this (LP64 Linux) target.
+    /// C layout of a type on this target.
     pub fn layout(&self, ty: &Type) -> Result<Layout, String> {
         let prim = |size: usize| Ok(Layout { size, align: size });
         match ty {
