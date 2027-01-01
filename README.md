@@ -60,7 +60,7 @@ Ubuntu 24.04 or similar, and a Rust toolchain ([rustup](https://rustup.rs)):
 
 ```sh
 sudo apt install build-essential cmake ninja-build lld pkg-config python3 \
-  libglib2.0-dev libgtk-4-dev libgtk-3-dev libgles-dev libegl-dev libxml2-dev libicu-dev uuid-dev \
+  libglib2.0-dev libgtk-4-dev libgtk-3-dev libwebkitgtk-6.0-dev libgles-dev libegl-dev libxml2-dev libicu-dev uuid-dev \
   zlib1g-dev libfontconfig-dev libpango1.0-dev
 ```
 

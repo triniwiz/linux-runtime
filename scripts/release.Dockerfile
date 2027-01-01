@@ -31,5 +31,5 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -q && apt-get install -y -q --no-install-recommends \
         build-essential python3 pkg-config libglib2.0-dev libgtk-4-dev libgtk-3-dev libgles-dev libegl-dev \
         libxml2-dev libicu-dev uuid-dev zlib1g-dev libfontconfig-dev libpango1.0-dev \
-        libjavascriptcoregtk-6.0-dev \
+        libwebkitgtk-6.0-dev \
     && rm -rf /var/lib/apt/lists/*
