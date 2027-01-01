@@ -13,13 +13,30 @@ declare module interop {
 	function bufferFromData(data: Pointer, length: number, free?: Function): ArrayBuffer;
 
 	/** C function pointer that calls `func`, cached until `release(func)`. */
-	function callback(func: Function, signature: { returns: Type<any>; args: Type<any>[] }): Pointer;
+	function callback(func: Function, signature: { returns: Type<any>; args: Type<any>[] }): Pointer & FunctionReference<any>;
 
 	/** NUL-terminated copy of `value`, garbage collected with the returned Pointer. */
 	function cstring(value: string): Pointer;
 
 	/** Frees the C function pointers made for `func`; returns how many were freed. */
 	function release(func: Function): number;
+
+	/** The C types this runtime adds to `interop.types`. */
+	interface PlatformTypes {
+		/** `void *`. */
+		readonly pointer: Type<Pointer | null>;
+		readonly long: Type<number>;
+		readonly longdouble: Type<number>;
+		/** A NUL-terminated `char *`. */
+		readonly UTF8CString: Type<string | null>;
+	}
+}
+
+declare module 'ns:interop' {
+	interface Pointer {
+		/** Whether `other` is the same address. */
+		equals(other: Pointer | number | bigint): boolean;
+	}
 }
 
 declare namespace nativescript {
