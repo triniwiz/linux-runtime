@@ -38,7 +38,7 @@ pub fn init(flags: &str) {
     });
 }
 
-/// What `Runtime::cache_code` needs to keep V8's code of the app's scripts.
+/// V8's side of the code cache. Pass it to `Runtime::cache_code`.
 pub const CODE: nativescript_napi::code_cache::Engine = {
     use nativescript_napi::sys::{napi_env, napi_status, napi_value};
     use std::ffi::c_void;
@@ -58,8 +58,8 @@ pub unsafe extern "C" fn ns_v8_pump(isolate: *mut v8::RealIsolate) {
     }
 }
 
-/// An isolate that is entered on this thread until it is disposed. Made here for what the v8 crate
-/// keeps with an isolate, which its inspector needs.
+/// Creates an isolate and enters it on this thread until it is disposed. It is created in Rust
+/// because the v8 crate's inspector only works with isolates that the crate created.
 #[no_mangle]
 pub unsafe extern "C" fn ns_v8_isolate_new(allocator: *mut v8::Allocator, owner: *mut *mut v8::OwnedIsolate) -> *mut v8::RealIsolate {
     let allocator = v8::UniquePtr::from_raw(allocator).unwrap();
