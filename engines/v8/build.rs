@@ -44,8 +44,12 @@ fn locked_v8_version() -> (PathBuf, String) {
 fn main() {
     let vendor = PathBuf::from("vendor");
     let ohos = std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "ohos";
+    // 32-bit ARM builds use V8's own libc++, from a V8 built from source
+    let arm32 = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "arm";
     let mut build = cc::Build::new();
-    if ohos {
+    if arm32 {
+        build.cpp_link_stdlib(None);
+    } else if ohos {
         build.cpp_link_stdlib(None).include(vendor.join("compat-ohos"));
     } else {
         // libstdc++ (clang here would pick a GCC without its C++ headers)
@@ -74,7 +78,7 @@ fn main() {
         println!("cargo:rustc-link-arg=-lc++abi");
         // V8's own libc++ defines the exception classes too
         println!("cargo:rustc-link-arg=-Wl,--allow-multiple-definition");
-    } else {
+    } else if !arm32 {
         println!("cargo:rustc-link-lib=stdc++");
     }
     println!("cargo:include={}", v8_include().display());

@@ -18,5 +18,5 @@ const secs = new interop.Reference(interop.types.long, 0);
 const out = new tm();
 gmtime_r(secs, out);
 eq([out.tm_year, out.tm_mon, out.tm_mday], [70, 0, 1], "struct pointer copy back");
-eq(interop.sizeof(tm), 56, "sizeof struct");
+eq(interop.sizeof(tm), interop.sizeof(interop.types.pointer) === 8 ? 56 : 44, "sizeof struct");
 eq(interop.sizeof(interop.types.int64), 8, "sizeof type");

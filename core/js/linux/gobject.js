@@ -76,6 +76,8 @@
     return undefined;
   }
 
+  const LONG_BITS = BigInt(interop.sizeof(interop.types.long) * 8);
+
   function paramSpec(name, spec) {
     const type = typeOf(spec.type ?? G.STRING);
     const nick = spec.nick ?? name;
@@ -89,8 +91,8 @@
       case G.UCHAR: return g_param_spec_uchar(name, nick, blurb, ...range(0, 255), flags);
       case G.INT: return g_param_spec_int(name, nick, blurb, ...range(-2147483648, 2147483647), flags);
       case G.UINT: return g_param_spec_uint(name, nick, blurb, ...range(0, 4294967295), flags);
-      case G.LONG: return g_param_spec_long(name, nick, blurb, ...range(-(2n ** 63n), 2n ** 63n - 1n), flags);
-      case G.ULONG: return g_param_spec_ulong(name, nick, blurb, ...range(0, 2n ** 64n - 1n), flags);
+      case G.LONG: return g_param_spec_long(name, nick, blurb, ...range(-(2n ** (LONG_BITS - 1n)), 2n ** (LONG_BITS - 1n) - 1n), flags);
+      case G.ULONG: return g_param_spec_ulong(name, nick, blurb, ...range(0, 2n ** LONG_BITS - 1n), flags);
       case G.INT64: return g_param_spec_int64(name, nick, blurb, ...range(-(2n ** 63n), 2n ** 63n - 1n), flags);
       case G.UINT64: return g_param_spec_uint64(name, nick, blurb, ...range(0, 2n ** 64n - 1n), flags);
       case G.FLOAT: return g_param_spec_float(name, nick, blurb, ...range(-3.4028234663852886e38, 3.4028234663852886e38), flags);

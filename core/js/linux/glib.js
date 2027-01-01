@@ -12,7 +12,7 @@
     4: t.void, 12: t.int8, 16: t.uint8, 20: t.int32, 24: t.int32, 28: t.uint32, 32: t.long, 36: t.ulong,
     40: t.int64, 44: t.uint64, 48: t.int32, 52: t.uint32, 56: t.float, 60: t.double, 64: t.UTF8CString,
   };
-  // mask G_SIGNAL_TYPE_STATIC_SCOPE, GTypes are pointer sized so use BigInts
+  // mask G_SIGNAL_TYPE_STATIC_SCOPE, GTypes are pointer sized and can be BigInts
   // GObject and interface arguments read as their JS objects
   const object = () => g.__nsGObject?.object ?? t.pointer;
   const typeFor = (gtype) => {
@@ -32,7 +32,9 @@
     const query = new _GSignalQuery();
     g_signal_query(id, query);
     const args = [object()];
-    const params = query.n_params ? new BigUint64Array(interop.bufferFromData(query.param_types, query.n_params * 8)) : [];
+    const size = interop.sizeof(t.ulong);
+    const GTypes = size === 8 ? BigUint64Array : Uint32Array;
+    const params = query.n_params ? new GTypes(interop.bufferFromData(query.param_types, query.n_params * size)) : [];
     for (const p of params) args.push(typeFor(p));
     args.push(t.pointer);
     sig = { returns: typeFor(query.return_type), args };

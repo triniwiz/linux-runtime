@@ -2,10 +2,11 @@
 """Writes module.modulemap, umbrella.h and clang-args.txt for the libraries in
 sdk.json (Linux headers have no module maps; modules decide what gets dlopen()ed).
 
-Usage: gen-sdk.py [--config sdk.json] [--sysroot DIR] --out DIR
+Usage: gen-sdk.py [--config sdk.json] [--sysroot DIR [--target TRIPLE]] --out DIR
 """
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -16,10 +17,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 class PkgConfig:
-    def __init__(self, sysroot):
+    def __init__(self, sysroot, target=None):
         self.sysroot = sysroot
+        self.target = target
         self.env = dict(os.environ)
-        if sysroot:
+        if target:
+            dirs = glob.glob(f"{sysroot}/usr/lib/**/pkgconfig", recursive=True) + [f"{sysroot}/usr/share/pkgconfig"]
+            self.env["PKG_CONFIG_SYSROOT_DIR"] = sysroot
+            self.env["PKG_CONFIG_LIBDIR"] = ":".join(dirs)
+        elif sysroot:
             host = subprocess.run(
                 ["pkg-config", "--variable", "pc_path", "pkg-config"], capture_output=True, text=True
             ).stdout.strip().split(":")
@@ -43,7 +49,7 @@ class PkgConfig:
     def host_path(self, path):
         """Paths from pkg-config are prefixed with the sysroot, fall back to the
         host when the sysroot doesn't have them (e.g. libc headers)."""
-        if self.sysroot and path.startswith(self.sysroot) and not os.path.exists(path):
+        if self.sysroot and not self.target and path.startswith(self.sysroot) and not os.path.exists(path):
             return path[len(self.sysroot):]
         return path
 
@@ -66,8 +72,10 @@ class PkgConfig:
         return names
 
 
-def soname_cache():
-    """lib name -> soname from the dynamic linker cache (`ldconfig -p`)."""
+def soname_cache(sysroot=None):
+    """Names of the shared libraries in the sysroot, or in the dynamic linker cache (`ldconfig -p`)."""
+    if sysroot:
+        return [os.path.basename(f) for d in ("lib", "usr/lib") for f in glob.glob(f"{sysroot}/{d}/**/*.so.*", recursive=True)]
     arch = {"x86_64": "x86-64", "aarch64": "AArch64"}.get(os.uname().machine, "")
     out = subprocess.run(["/sbin/ldconfig", "-p"], capture_output=True, text=True).stdout
     entries = []
@@ -93,12 +101,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(HERE, "sdk.json"))
     ap.add_argument("--sysroot", default=os.environ.get("NS_SYSROOT"))
+    ap.add_argument("--target", help="clang triple of another architecture, whose headers and libraries are all in the sysroot")
     ap.add_argument("--out", required=True)
     ap.add_argument("--only", help="comma separated module names to include")
     args = ap.parse_args()
 
     sysroot = os.path.abspath(args.sysroot) if args.sysroot else None
-    pc = PkgConfig(sysroot)
+    if args.target and not sysroot:
+        ap.error("--target needs --sysroot")
+    pc = PkgConfig(sysroot, args.target)
     config = json.load(open(args.config))
     modules = config["modules"]
     if args.only:
@@ -139,12 +150,15 @@ def main():
     modules += auto
 
     owner = {}  # include dir -> module name
-    sonames = soname_cache()
+    sonames = soname_cache(sysroot if args.target else None)
     for m in modules:
         # explicit directories: the host copy wins (it's found first by clang),
         # the sysroot is only searched after the system directories
         dirs = [os.path.join(HERE, d) if not os.path.isabs(d) else d for d in m.get("umbrella", [])]
-        dirs = [d if os.path.exists(d) or not sysroot else sysroot + d for d in dirs]
+        if args.target:
+            dirs = [d if d.startswith(HERE) else sysroot + d for d in dirs]
+        else:
+            dirs = [d if os.path.exists(d) or not sysroot else sysroot + d for d in dirs]
         for pkg in m.get("pkg-config", []):
             dirs += own_dirs(pkg)
         # nothing of its own: the directory of a header it lists, shared with a requirement
@@ -209,7 +223,9 @@ def main():
         for pkg in m.get("pkg-config", []):
             flags += [f"-I{d}" for d in pc.include_dirs(pkg)]
             flags += pc.defines(pkg)
-    if sysroot:
+    if args.target:
+        flags += [f"--target={args.target}", f"--sysroot={sysroot}"]
+    elif sysroot:
         flags.append(f"-idirafter{sysroot}/usr/include")
     flags = list(dict.fromkeys(flags))
     with open(os.path.join(args.out, "clang-args.txt"), "w") as f:

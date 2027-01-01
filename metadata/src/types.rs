@@ -103,6 +103,12 @@ pub enum Type {
 }
 
 impl Type {
+    /// C `long` and `unsigned long`: 32-bit ARM's are `int`-sized.
+    pub const LONG: Type = if cfg!(target_pointer_width = "32") { Type::Int } else { Type::Long };
+    pub const ULONG: Type = if cfg!(target_pointer_width = "32") { Type::UInt } else { Type::ULong };
+    /// C `long double`, a `double` on 32-bit ARM.
+    pub const LONG_DOUBLE: Type = if cfg!(target_arch = "arm") { Type::Double } else { Type::LongDouble };
+
     pub fn is_void(&self) -> bool {
         matches!(self, Type::Void)
     }
@@ -209,8 +215,8 @@ pub(crate) fn decode(file: &MetaFile, offset: Offset) -> (Type, Offset) {
         TypeTag::UShort => Type::UShort,
         TypeTag::Int => Type::Int,
         TypeTag::UInt => Type::UInt,
-        TypeTag::Long => Type::Long,
-        TypeTag::ULong => Type::ULong,
+        TypeTag::Long => Type::LONG,
+        TypeTag::ULong => Type::ULONG,
         TypeTag::LongLong => Type::LongLong,
         TypeTag::ULongLong => Type::ULongLong,
         TypeTag::Char | TypeTag::CharS => Type::Char,
@@ -220,7 +226,7 @@ pub(crate) fn decode(file: &MetaFile, offset: Offset) -> (Type, Offset) {
         TypeTag::ConstCString => Type::ConstCString,
         TypeTag::Float => Type::Float,
         TypeTag::Double => Type::Double,
-        TypeTag::LongDouble => Type::LongDouble,
+        TypeTag::LongDouble => Type::LONG_DOUBLE,
         TypeTag::VaList => Type::VaList,
         TypeTag::StructDeclarationReference => Type::Struct(file.heap_str(ptr!()).to_owned()),
         TypeTag::UnionDeclarationReference => Type::Union(file.heap_str(ptr!()).to_owned()),
