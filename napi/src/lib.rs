@@ -8,6 +8,8 @@ pub use platform::{addon, embed};
 mod app_bundle;
 #[cfg(feature = "engine")]
 pub mod cli;
+#[cfg(feature = "engine")]
+pub mod code_cache;
 #[cfg(feature = "compat")]
 pub mod compat;
 #[cfg(feature = "module_runner")]
@@ -192,6 +194,11 @@ impl Runtime {
     /// The thread's main loop, for a host that drives it.
     pub fn main_loop(&self) -> nativescript_core::main_loop::MainLoop {
         self.state.main_loop.clone()
+    }
+
+    /// Keeps the engine's code of the app's scripts in `dir`, for the next launch.
+    pub fn cache_code(&self, dir: std::path::PathBuf, engine: code_cache::Engine) {
+        let _ = self.state.host.code_cache.set(code_cache::CodeCache::new(dir, engine));
     }
 
     /// Node style `process.argv`.

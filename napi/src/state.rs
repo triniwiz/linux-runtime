@@ -70,6 +70,7 @@ pub struct Host {
     pub parent: Option<crate::workers::Parent>,
     pub last_error: RefCell<Option<String>>,
     pub inspector: RefCell<Option<Arc<crate::inspector::Inspector>>>,
+    pub code_cache: std::cell::OnceCell<crate::code_cache::CodeCache>,
 }
 
 #[cfg(feature = "engine")]

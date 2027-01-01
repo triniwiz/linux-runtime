@@ -468,6 +468,14 @@ pub fn importer(st: &State, path: &Path) -> Load<napi_value> {
         .map_err(|_| None)
 }
 
+/// `import()` in a text, or the start of a method named `import`, given what follows the `(`.
+/// Core has both, and parsing a whole bundle for them takes a while on a slow device.
+fn is_not_a_call(args: &str) -> bool {
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | ',' | ' ');
+    let Some((params, after)) = args.split_once(')') else { return false };
+    params.trim().is_empty() || params.chars().all(name) && after.trim_start_matches(' ').starts_with('{')
+}
+
 /// CommonJS source with its `import()` calls renamed to [`CJS_IMPORT`], if it has any.
 pub fn rewrite_dynamic_imports(source: &str) -> Option<String> {
     use oxc::allocator::Allocator;
@@ -481,7 +489,7 @@ pub fn rewrite_dynamic_imports(source: &str) -> Option<String> {
     let mut rest = source;
     while let Some(i) = rest.find("import") {
         rest = &rest[i + 6..];
-        if rest.trim_start().starts_with('(') {
+        if rest.trim_start().strip_prefix('(').is_some_and(|args| !is_not_a_call(args)) {
             maybe = true;
             break;
         }
@@ -764,6 +772,9 @@ mod tests {
         assert_eq!(out.len(), src.len(), "columns stay put");
         assert!(rewrite_dynamic_imports("const important = 1; importScripts();").is_none());
         assert!(rewrite_dynamic_imports("const s = 'import(x)';").is_none());
+        assert!(rewrite_dynamic_imports("const o = { import(path) { return path; } };").is_none());
+        let both = rewrite_dynamic_imports("const o = { import(a, b) { return import(a); } };").unwrap();
+        assert!(both.contains("{ import(a, b) {") && !both.contains("return import"));
     }
 
     #[test]

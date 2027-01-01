@@ -950,6 +950,7 @@ dependencies = [
  "nativescript-core",
  "nativescript-napi",
  "nativescript-napi-buffer",
+ "serde_json",
  "tungstenite",
  "v8",
 ]
