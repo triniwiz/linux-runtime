@@ -18,7 +18,7 @@ export ENGINES="${ENGINES-quickjs v8 jsc hermes napi icu}"
 
 if [ -z "${SKIP_DEPS:-}" ]; then
     pkgs=(build-essential clang cmake ninja-build lld pkg-config python3 curl git
-          libglib2.0-dev libgtk-4-dev libgtk-3-dev libgles-dev libegl-dev libxml2-dev libicu-dev uuid-dev
+          libglib2.0-dev libgtk-4-dev libgtk-3-dev libgles-dev libegl-dev libxml2-dev libicu-dev uuid-dev libwebkitgtk-6.0-dev
           zlib1g-dev libfontconfig-dev libpango1.0-dev)
     [[ " $ENGINES " == *" jsc "* ]] && pkgs+=(libjavascriptcoregtk-6.0-dev)
     sudo apt-get update -q

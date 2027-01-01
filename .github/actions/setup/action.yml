@@ -22,7 +22,7 @@ runs:
         JSC: ${{ inputs.jsc }}
       run: |
         pkgs=(build-essential cmake ninja-build lld pkg-config python3
-              libglib2.0-dev libgtk-4-dev libgtk-3-dev libgles-dev libegl-dev libxml2-dev libicu-dev uuid-dev
+              libglib2.0-dev libgtk-4-dev libgtk-3-dev libgles-dev libegl-dev libxml2-dev libicu-dev uuid-dev libwebkitgtk-6.0-dev
               zlib1g-dev libfontconfig-dev libpango1.0-dev)
         if [ "$JSC" = "true" ]; then pkgs+=(libjavascriptcoregtk-6.0-dev); fi
         sudo apt-get update -q

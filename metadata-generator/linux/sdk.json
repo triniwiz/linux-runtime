@@ -309,6 +309,15 @@
       ]
     },
     {
+      "name": "WebKit",
+      "pkg-config": [
+        "webkitgtk-6.0"
+      ],
+      "headers": [
+        "webkit/webkit.h"
+      ]
+    },
+    {
       "name": "fontconfig",
       "umbrella": [
         "/usr/include/fontconfig"
