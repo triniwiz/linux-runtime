@@ -1,6 +1,8 @@
 //! V8 over Node-API: napi-android's v8-api.cpp on rusty_v8. The platform is
 //! set up here since the C++ shim can't create one.
 
+mod inspector;
+
 use std::ffi::{c_char, CStr};
 use std::sync::OnceLock;
 
@@ -36,6 +38,17 @@ pub fn init(flags: &str) {
     });
 }
 
+/// What `Runtime::cache_code` needs to keep V8's code of the app's scripts.
+pub const CODE: nativescript_napi::code_cache::Engine = {
+    use nativescript_napi::sys::{napi_env, napi_status, napi_value};
+    use std::ffi::c_void;
+    extern "C" {
+        fn ns_v8_run_cached(env: napi_env, source: napi_value, file: *const c_char, code: *const u8, length: usize, made: *mut *mut c_void, result: *mut napi_value) -> napi_status;
+        fn ns_v8_code(env: napi_env, made: *mut c_void, out: *mut c_void, take: unsafe extern "C" fn(*mut c_void, *const u8, usize));
+    }
+    nativescript_napi::code_cache::Engine { run: ns_v8_run_cached, code: ns_v8_code }
+};
+
 /// Runs the platform's foreground tasks for `isolate` (from js_execute_pending_jobs).
 #[no_mangle]
 pub unsafe extern "C" fn ns_v8_pump(isolate: *mut v8::RealIsolate) {
@@ -45,15 +58,21 @@ pub unsafe extern "C" fn ns_v8_pump(isolate: *mut v8::RealIsolate) {
     }
 }
 
-/// Drops the platform's tasks for an isolate about to be disposed: the next one may get its address.
+/// An isolate that is entered on this thread until it is disposed. Made here for what the v8 crate
+/// keeps with an isolate, which its inspector needs.
 #[no_mangle]
-pub unsafe extern "C" fn ns_v8_isolate_gone(isolate: *mut v8::RealIsolate) {
-    extern "C" {
-        fn v8__Platform__NotifyIsolateShutdown(platform: *mut v8::Platform, isolate: *mut v8::RealIsolate);
-    }
-    if let Some(platform) = PLATFORM.get() {
-        v8__Platform__NotifyIsolateShutdown(&**platform as *const v8::Platform as *mut _, isolate);
-    }
+pub unsafe extern "C" fn ns_v8_isolate_new(allocator: *mut v8::Allocator, owner: *mut *mut v8::OwnedIsolate) -> *mut v8::RealIsolate {
+    let allocator = v8::UniquePtr::from_raw(allocator).unwrap();
+    let isolate = Box::new(v8::Isolate::new(v8::CreateParams::default().array_buffer_allocator(allocator)));
+    let raw = isolate.as_raw_isolate_ptr();
+    *owner = Box::into_raw(isolate);
+    std::mem::transmute(raw)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ns_v8_isolate_dispose(owner: *mut v8::OwnedIsolate) {
+    inspector::stop();
+    drop(Box::from_raw(owner));
 }
 
 #[no_mangle]

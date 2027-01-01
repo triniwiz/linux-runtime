@@ -4,6 +4,7 @@ pub mod base64;
 pub mod bundle;
 pub mod call;
 pub mod closure;
+pub mod code_cache;
 pub mod config;
 pub mod icu;
 #[cfg(feature = "net")]

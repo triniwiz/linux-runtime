@@ -29,7 +29,7 @@ ES modules run through `napi/src/esm.rs` (oxc's module runner transform): none o
 expose a module loader. HTTP modules, `ns:module` and `import()` from CommonJS go through the
 same runner.
 
-`--inspect[-brk][=port]` works on `hermes`, and on `jsvm`, which serves DevTools itself; the others
+`--inspect[-brk][=port]` works on `v8`, `hermes`, and `jsvm`, which serves DevTools itself; the others
 have no debugger behind Node-API. Hermes shows ES modules as they run, after that transform.
 
 `FinalizationRegistry` callbacks don't run on `jsc`. Workers need nothing from the engine but

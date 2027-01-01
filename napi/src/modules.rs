@@ -108,8 +108,10 @@ pub fn require_cjs(st: &State, path: &Path) -> Load<napi_value> {
         let wrapped = format!(
             "(function (exports, require, module, __filename, __dirname, {CJS_IMPORT}) {{{source}\n}})"
         );
-        let function =
-            crate::run_script(js, &wrapped, &path.to_string_lossy()).map_err(|_| None)?;
+        #[cfg(feature = "engine")]
+        let function = crate::code_cache::run_script(st, &wrapped, path).map_err(|_| None)?;
+        #[cfg(not(feature = "engine"))]
+        let function = crate::run_script(js, &wrapped, &path.to_string_lossy()).map_err(|_| None)?;
         let require = require_function(js, &dir_of(path));
         js.call(
             function,

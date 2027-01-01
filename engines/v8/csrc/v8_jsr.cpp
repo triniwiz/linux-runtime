@@ -8,13 +8,15 @@
 #include "SimpleAllocator.h"
 
 struct napi_runtime__ {
-    tns::SimpleAllocator *allocator;
     v8::Isolate *isolate;
+    void *owner;
 };
 
 extern "C" void ns_v8_fatal_error(const char *location, const char *message);
 extern "C" void ns_v8_pump(v8::Isolate *isolate);
-extern "C" void ns_v8_isolate_gone(v8::Isolate *isolate);
+extern "C" v8::Isolate *ns_v8_isolate_new(v8::ArrayBuffer::Allocator *allocator, void **owner);
+extern "C" void ns_v8_isolate_dispose(void *owner);
+extern "C" int ns_v8_debugger_start(v8::Isolate *isolate, v8::Context *context, const void *host);
 
 static void OnFatalError(const char *location, const char *message) {
     ns_v8_fatal_error(location, message);
@@ -48,10 +50,7 @@ extern "C" {
 napi_status js_create_runtime(napi_runtime__ **runtime) {
     if (!runtime) return napi_invalid_arg;
     auto *rt = new napi_runtime__();
-    rt->allocator = new tns::SimpleAllocator();
-    v8::Isolate::CreateParams params;
-    params.array_buffer_allocator = rt->allocator;
-    rt->isolate = v8::Isolate::New(params);
+    rt->isolate = ns_v8_isolate_new(new tns::SimpleAllocator(), &rt->owner);
     rt->isolate->SetFatalErrorHandler(&OnFatalError);
     rt->isolate->SetOOMErrorHandler(&OnOOMError);
     // checkpoints come from js_execute_pending_jobs
@@ -93,9 +92,7 @@ napi_status js_free_napi_env(napi_env env) {
 
 napi_status js_free_runtime(napi_runtime__ *rt) {
     if (!rt) return napi_invalid_arg;
-    ns_v8_isolate_gone(rt->isolate);
-    rt->isolate->Dispose();
-    delete rt->allocator;
+    ns_v8_isolate_dispose(rt->owner);
     delete rt;
     return napi_ok;
 }
@@ -103,6 +100,36 @@ napi_status js_free_runtime(napi_runtime__ *rt) {
 napi_status js_execute_script(napi_env env, napi_value script, const char *file,
                               napi_value *result) {
     return napi_run_script_source(env, script, file, result);
+}
+
+// Runs a script with the code of an earlier launch, if V8 still takes it. Otherwise `made` is set to
+// what ns_v8_code makes that code from.
+napi_status ns_v8_run_cached(napi_env env, napi_value source, const char *file, const uint8_t *code,
+                             size_t length, void **made, napi_value *result) {
+    NAPI_PREAMBLE(env);
+    v8::Isolate *isolate = env->isolate;
+    v8::Local<v8::Context> context = env->context();
+    v8::ScriptOrigin origin(v8::String::NewFromUtf8(isolate, file).FromMaybe(v8::String::Empty(isolate)));
+    auto *cached = code ? new v8::ScriptCompiler::CachedData(code, (int) length) : nullptr;
+    v8::ScriptCompiler::Source text(v8impl::V8LocalValueFromJsValue(source).As<v8::String>(), origin, cached);
+    auto options = cached ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions;
+    auto script = v8::ScriptCompiler::CompileUnboundScript(isolate, &text, options);
+    CHECK_MAYBE_EMPTY(env, script, napi_generic_failure);
+    if (!cached || cached->rejected) {
+        *made = new v8::Global<v8::UnboundScript>(isolate, script.ToLocalChecked());
+    }
+    auto value = script.ToLocalChecked()->BindToCurrentContext()->Run(context);
+    CHECK_MAYBE_EMPTY(env, value, napi_generic_failure);
+    *result = v8impl::JsValueFromV8LocalValue(value.ToLocalChecked());
+    return GET_RETURN_STATUS(env);
+}
+
+void ns_v8_code(napi_env env, void *made, void *out, void (*take)(void *, const uint8_t *, size_t)) {
+    v8::HandleScope scope(env->isolate);
+    auto *script = static_cast<v8::Global<v8::UnboundScript> *>(made);
+    std::unique_ptr<v8::ScriptCompiler::CachedData> code(v8::ScriptCompiler::CreateCodeCache(script->Get(env->isolate)));
+    delete script;
+    if (code) take(out, code->data, code->length);
 }
 
 // Platform tasks, then microtasks; a throw is left pending for the host.
@@ -126,10 +153,13 @@ void js_terminate(napi_runtime__ *rt) {
     rt->isolate->TerminateExecution();
 }
 
-int js_debugger_start(napi_env, napi_runtime__ *, uint16_t, const void *) { return 0; }
-void *js_debugger_connect(napi_runtime__ *, uint64_t) { return nullptr; }
-void js_debugger_receive(void *, const char *, size_t) {}
-void js_debugger_disconnect(void *) {}
+// The other js_debugger_* functions are in Rust: this libstdc++ build can't take V8's inspector.
+int js_debugger_start(napi_env env, napi_runtime__ *, uint16_t, const void *host) {
+    v8::HandleScope scope(env->isolate);
+    // never freed, as the inspector's client keeps the context
+    auto *context = new v8::Global<v8::Context>(env->isolate, env->context());
+    return ns_v8_debugger_start(env->isolate, *reinterpret_cast<v8::Context **>(context), host);
+}
 
 napi_status js_get_runtime_version(napi_env env, napi_value *version) {
     return napi_create_string_utf8(env, "V8", NAPI_AUTO_LENGTH, version);
