@@ -47,7 +47,11 @@ fn filter_keeps_referenced_records() {
     let small = MetaFile::from_vec(bytes).unwrap();
     assert!(stats.kept < stats.declarations / 10);
     assert!(stats.dependencies > 0);
-    for name in ["OH_ArkUI_NodeUtils_GetLayoutSize", "strdup"] {
+    for name in [
+        "OH_ArkUI_NodeUtils_GetLayoutSize",
+        "strdup",
+        "OH_ArkUI_GetNodeContentFromNapiValue",
+    ] {
         same(&file.find(name).unwrap(), &small.find(name).unwrap());
     }
     assert!(small.find("strlen").is_none());
