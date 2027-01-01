@@ -2,10 +2,174 @@
 //! `g_main_loop_run`, GTK...
 
 use super::glib::*;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Returns whether to run again after the timer's interval.
 type Callback = Box<dyn FnMut() -> bool + Send>;
+
+/// The timers of a GMainContext by due time, all on one source: GLib runs the sources
+/// that are due in the order they were added.
+struct Timers {
+    context: usize,
+    queue: Mutex<Queue>,
+}
+
+#[repr(C)]
+struct TimerSource {
+    base: GSource,
+    /// [`TIMERS`] holds it longer than the context holds the source
+    timers: *const Timers,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// by (microseconds of the monotonic clock, id)
+    by_due: BTreeMap<(i64, u64), Timer>,
+    due: HashMap<u64, i64>,
+    last_id: u64,
+    /// (id, whether it was removed) of timers whose callback runs
+    running: Vec<(u64, bool)>,
+}
+
+struct Timer {
+    callback: Callback,
+    interval: i64,
+}
+
+impl Queue {
+    fn insert(&mut self, due: i64, id: u64, timer: Timer) {
+        self.due.insert(id, due);
+        self.by_due.insert((due, id), timer);
+    }
+}
+
+/// By GMainContext, until it's finalized.
+static TIMERS: Mutex<BTreeMap<usize, Arc<Timers>>> = Mutex::new(BTreeMap::new());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Timers {
+    fn of(context: usize) -> Arc<Self> {
+        static FUNCS: GSourceFuncs = GSourceFuncs {
+            prepare: Some(prepare),
+            check: Some(check),
+            dispatch: Some(dispatch),
+            finalize: None,
+            closure_callback: None,
+            closure_marshal: None,
+        };
+        unsafe fn timers<'a>(source: gpointer) -> &'a Timers {
+            unsafe { &*(*(source as *const TimerSource)).timers }
+        }
+        unsafe extern "C" fn prepare(source: gpointer, timeout: *mut i32) -> gboolean {
+            let wait = unsafe { timers(source) }.wait();
+            unsafe { *timeout = wait.map_or(-1, |us| us.div_ceil(1000).min(i32::MAX as u64) as i32) };
+            (wait == Some(0)) as gboolean
+        }
+        unsafe extern "C" fn check(source: gpointer) -> gboolean {
+            (unsafe { timers(source) }.wait() == Some(0)) as gboolean
+        }
+        unsafe extern "C" fn dispatch(source: gpointer, _: Option<SourceFunc>, _: gpointer) -> gboolean {
+            unsafe { timers(source) }.run();
+            1
+        }
+        unsafe extern "C" fn unused(_: gpointer) -> gboolean {
+            1
+        }
+        unsafe extern "C" fn finalized(context: gpointer) {
+            let timers = lock(&TIMERS).remove(&(context as usize));
+            drop(timers);
+        }
+        let mut all = lock(&TIMERS);
+        let timers = all.entry(context).or_insert_with(|| {
+            let timers = Arc::new(Timers { context, queue: Default::default() });
+            // SAFETY: `context` is alive, and holds the source until it's finalized
+            unsafe {
+                let source = g_source_new(&FUNCS, std::mem::size_of::<TimerSource>() as u32);
+                (*(source as *mut TimerSource)).timers = Arc::as_ptr(&timers);
+                g_source_set_priority(source, G_PRIORITY_DEFAULT);
+                // a callback may run the loop itself
+                g_source_set_can_recurse(source, 1);
+                g_source_set_callback(source, unused, context as gpointer, Some(finalized));
+                g_source_attach(source, context as gpointer);
+                g_source_unref(source);
+            }
+            timers
+        });
+        timers.clone()
+    }
+
+    /// Microseconds until the first timer is due.
+    fn wait(&self) -> Option<u64> {
+        let first = lock(&self.queue).by_due.first_key_value().map(|((due, _), _)| *due)?;
+        // SAFETY: no arguments
+        Some((first - unsafe { g_get_monotonic_time() }).max(0) as u64)
+    }
+
+    fn add(&self, interval: i64, callback: Callback) -> u64 {
+        let mut queue = lock(&self.queue);
+        queue.last_id += 1;
+        let id = queue.last_id;
+        // SAFETY: no arguments
+        let due = unsafe { g_get_monotonic_time() } + interval;
+        queue.insert(due, id, Timer { callback, interval });
+        let first = queue.by_due.first_key_value().is_some_and(|(k, _)| k.1 == id);
+        drop(queue);
+        // SAFETY: a live context. A loop this thread runs isn't waiting, others may be
+        unsafe {
+            if first && g_main_context_is_owner(self.context as gpointer) == 0 {
+                g_main_context_wakeup(self.context as gpointer);
+            }
+        }
+        id
+    }
+
+    fn remove(&self, id: u64) {
+        let removed = {
+            let mut queue = lock(&self.queue);
+            if let Some(running) = queue.running.iter_mut().find(|r| r.0 == id) {
+                running.1 = true;
+            }
+            queue.due.remove(&id).and_then(|due| queue.by_due.remove(&(due, id)))
+        };
+        // may run a destructor that uses timers
+        drop(removed);
+    }
+
+    fn take_due(&self, until: (i64, u64)) -> Option<(u64, Timer)> {
+        let mut queue = lock(&self.queue);
+        let entry = queue.by_due.first_entry().filter(|e| *e.key() <= until)?;
+        let ((_, id), timer) = entry.remove_entry();
+        queue.due.remove(&id);
+        queue.running.push((id, false));
+        Some((id, timer))
+    }
+
+    /// Runs what's due, not what that adds.
+    fn run(&self) {
+        // SAFETY: no arguments
+        let now = unsafe { g_get_monotonic_time() };
+        let until = (now, lock(&self.queue).last_id);
+        while let Some((id, mut timer)) = self.take_due(until) {
+            let again = (timer.callback)();
+            let mut queue = lock(&self.queue);
+            let removed = match queue.running.iter().rposition(|r| r.0 == id) {
+                Some(i) => queue.running.remove(i).1,
+                None => true,
+            };
+            if again && !removed {
+                queue.insert(now + timer.interval.max(1), id, timer);
+            } else {
+                drop(queue);
+                drop(timer);
+            }
+        }
+    }
+}
 
 /// Holds a reference to its GMainContext.
 pub struct MainLoop(usize);
@@ -63,31 +227,15 @@ impl MainLoop {
 
     /// Runs `callback` after `delay`, then every `delay` while it returns true.
     pub fn add_timer(&self, delay: Duration, callback: Callback) -> u64 {
-        unsafe extern "C" fn run(data: gpointer) -> gboolean {
-            (*(data as *mut Callback))() as gboolean
-        }
-        unsafe extern "C" fn free(data: gpointer) {
-            drop(Box::from_raw(data as *mut Callback));
-        }
-        let interval = delay.as_nanos().div_ceil(1_000_000).min(u32::MAX as u128) as u32;
-        // SAFETY: the source owns the callback and `free`s it with itself
-        unsafe {
-            let source = g_timeout_source_new(interval);
-            g_source_set_priority(source, G_PRIORITY_DEFAULT);
-            g_source_set_callback(source, run, Box::into_raw(Box::new(callback)) as gpointer, Some(free));
-            let id = g_source_attach(source, self.0 as gpointer);
-            g_source_unref(source);
-            id.into()
-        }
+        // far enough to never fire, instead of overflowing
+        let interval = delay.as_micros().min(1 << 52) as i64;
+        Timers::of(self.0).add(interval, callback)
     }
 
     pub fn remove_timer(&self, id: u64) {
-        // SAFETY: a source of this context, or null once it's gone
-        unsafe {
-            let source = g_main_context_find_source_by_id(self.0 as gpointer, id as u32);
-            if !source.is_null() {
-                g_source_destroy(source);
-            }
+        let timers = lock(&TIMERS).get(&self.0).cloned();
+        if let Some(timers) = timers {
+            timers.remove(id);
         }
     }
 
@@ -158,6 +306,88 @@ mod tests {
         assert!(!main.iterate(false));
         assert_eq!(Arc::strong_count(&count), 1);
         main.remove_timer(*id.lock().unwrap());
+    }
+
+    #[test]
+    fn overdue_timers_run_in_the_order_they_were_due() {
+        let main = new();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let push = |name: &'static str| {
+            let order = order.clone();
+            move || {
+                order.lock().unwrap().push(name);
+                false
+            }
+        };
+        main.add_timer(Duration::from_millis(5), Box::new(push("last")));
+        main.add_timer(Duration::from_millis(1), Box::new(push("first")));
+        main.add_timer(Duration::from_millis(1), Box::new(push("second")));
+        let removed = main.add_timer(Duration::ZERO, Box::new(push("removed")));
+        main.remove_timer(removed);
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(main.iterate(false));
+        assert_eq!(*order.lock().unwrap(), ["first", "second", "last"]);
+        assert!(!main.iterate(false));
+    }
+
+    #[test]
+    fn timers_run_in_a_loop_a_timer_runs() {
+        let main = new();
+        let count = Arc::new(AtomicU32::new(0));
+        let (nested, seen, inner) = (main.clone(), count.clone(), count.clone());
+        main.add_timer(
+            Duration::ZERO,
+            Box::new(move || {
+                while inner.load(Ordering::SeqCst) == 0 {
+                    nested.iterate(true);
+                }
+                false
+            }),
+        );
+        main.add_timer(
+            Duration::from_millis(2),
+            Box::new(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                false
+            }),
+        );
+        main.iterate(true);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_context_drops_its_timers() {
+        let main = new();
+        let count = Arc::new(AtomicU32::new(0));
+        let held = count.clone();
+        main.add_timer(Duration::from_secs(60), Box::new(move || held.load(Ordering::SeqCst) != 0));
+        let context = main.context();
+        drop(main);
+        assert_eq!(Arc::strong_count(&count), 1);
+        assert!(!lock(&TIMERS).contains_key(&context));
+    }
+
+    #[test]
+    fn a_timer_from_another_thread_wakes_it() {
+        let main = new();
+        let count = Arc::new(AtomicU32::new(0));
+        let (remote, seen) = (main.clone(), count.clone());
+        main.add_timer(Duration::from_secs(60), Box::new(|| false));
+        let start = std::time::Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            remote.add_timer(
+                Duration::from_millis(1),
+                Box::new(move || {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    false
+                }),
+            );
+        });
+        while count.load(Ordering::SeqCst) == 0 {
+            main.iterate(true);
+        }
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
