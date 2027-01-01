@@ -1,5 +1,12 @@
 const { eq } = require('./harness');
 
+// both are due when the loop starts
+const overdue = [];
+setTimeout(() => overdue.push("t10"), 10);
+setTimeout(() => overdue.push("t0"), 0);
+for (const end = Date.now() + 20; Date.now() < end;);
+setTimeout(() => eq(overdue, ["t0", "t10"], "overdue order"), 30);
+
 const order = [];
 setTimeout(() => order.push("t10"), 10);
 setTimeout(() => order.push("t0"), 0);
