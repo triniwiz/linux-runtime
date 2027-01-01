@@ -1,0 +1,6 @@
+target/
+bin/
+obj/
+/template/lib/
+/template/res/DotNetBridge.dll
+/template/res/metadata.bin

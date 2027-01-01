@@ -1,0 +1,58 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Tizen.NUI;
+using Path = System.IO.Path;
+
+namespace NativeScript
+{
+    /// <summary>Runs the JavaScript app in res/app on the UI thread.</summary>
+    public class NativeScriptApplication : NUIApplication
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void Print(IntPtr text, int length, int isError);
+
+        [DllImport("nativescript")]
+        private static extern int ns_start(IntPtr bridge, string metadata, string app, Print print);
+
+        [DllImport("libc.so.6")]
+        private static extern int setenv(string name, string value, int overwrite);
+
+        // native code keeps calling it
+        private static Print s_print;
+
+        protected virtual void Log(string line, bool isError)
+        {
+            if (isError) Tizen.Log.Error("NativeScript", line);
+            else Tizen.Log.Info("NativeScript", line);
+        }
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            var res = Tizen.Applications.Application.Current.DirectoryInfo.Resource;
+            var icu = Path.GetFullPath(Path.Combine(res, "../lib/libnativescript_icu.so"));
+            // .NET's own copy of the environment isn't the one native code reads
+            if (File.Exists(icu)) setenv("NS_ICU_LIBRARY", icu, 1);
+
+            s_print = (text, length, isError) => Log(Marshal.PtrToStringUTF8(text, length), isError != 0);
+
+            // Built for .NET 6, which Tizen's reference assemblies are older than, so not referenced.
+            var bridge = Assembly.LoadFrom(Path.Combine(res, "DotNetBridge.dll")).GetType("NativeScriptBridge.Bridge", true);
+            bridge.GetMethod("SetUIContext").Invoke(null, new object[] { SynchronizationContext.Current });
+            var entryPoints = bridge.GetMethod("GetEntryPoints").Invoke(null, null);
+            var memory = Marshal.AllocHGlobal(Marshal.SizeOf(entryPoints));
+            try
+            {
+                Marshal.StructureToPtr(entryPoints, memory, false);
+                ns_start(memory, Path.Combine(res, "metadata.bin"), Path.Combine(res, "app"), s_print);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(memory);
+            }
+        }
+    }
+}

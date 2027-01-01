@@ -1,0 +1,29 @@
+[package]
+name = "nativescript-tizen"
+description = "libnativescript.so: the NativeScript runtime as a native library of a Tizen .NET app"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+name = "nativescript"
+crate-type = ["cdylib"]
+
+[dependencies]
+nativescript-core = { path = "../../core" }
+nativescript-napi = { path = "../../napi", features = ["compat"] }
+nativescript-napi-buffer = { path = "../../engines/buffer", optional = true }
+nativescript-v8 = { path = "../../engines/v8", optional = true }
+nativescript-quickjs = { path = "../../engines/quickjs", optional = true }
+dotnet-interop = { git = "https://github.com/NativeScript/windows", rev = "238ab7153550bcbb72e5870da33e7ccd325ed798", features = ["napi"] }
+napi = { version = "2", default-features = false, features = ["napi8"] }
+libc = "0.2"
+
+[features]
+default = ["v8"]
+# one engine
+v8 = ["dep:nativescript-v8", "dep:nativescript-napi-buffer"]
+quickjs = ["dep:nativescript-quickjs"]
