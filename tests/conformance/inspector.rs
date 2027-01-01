@@ -1,4 +1,4 @@
-// DevTools against an engine's binary, for the tests of engines: they define BIN and include it.
+// Tests DevTools with an engine's binary. Each engine's test defines BIN and includes this file.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};

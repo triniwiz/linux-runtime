@@ -20,7 +20,7 @@ enum Event {
     Disconnected(u64),
 }
 
-/// What frontends did, handled on the JS thread in order.
+/// Connections and messages from DevTools, queued for the JS thread to handle in order.
 struct Inbox {
     host: js_debugger_host,
     isolate: v8::IsolateHandle,
@@ -50,7 +50,7 @@ struct Client {
 }
 
 impl V8InspectorClientImpl for Client {
-    /// Keeps the JS thread at a breakpoint, for the frontend only.
+    /// Blocks the JS thread at a breakpoint and only handles messages from DevTools.
     fn run_message_loop_on_pause(&self, _group: i32) {
         PAUSED.set(true);
         while PAUSED.get() {
@@ -182,7 +182,7 @@ unsafe extern "C" fn ns_v8_debugger_start(isolate: *mut v8::RealIsolate, context
     1
 }
 
-/// Before the isolate goes.
+/// Must run before the isolate is disposed.
 pub fn stop() {
     if INSPECTOR.take().is_some() {
         *INBOX.lock().unwrap() = None;

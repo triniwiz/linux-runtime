@@ -1,4 +1,4 @@
-//! What dotnet-interop needs from the runtime.
+//! Connects dotnet-interop, which calls .NET, to the runtime and its event loop.
 
 use dotnet_interop::{napi::JsHost, EntryPoints};
 use napi::{Env, JsFunction};
@@ -12,6 +12,14 @@ struct Host {
     main_loop: MainLoop,
 }
 
+/// Registers Tizen's namespaces, because the bridge only finds those of the app's own assemblies.
+/// Naming the assembly saves the bridge from searching all of them, which is slow.
+const NAMESPACES: &str = "const { registerNamespace } = NSWinRT.dotnet;
+registerNamespace('Tizen');
+registerNamespace('Tizen.NUI', 'Tizen.NUI');
+registerNamespace('Tizen.NUI.BaseComponents', 'Tizen.NUI');
+registerNamespace('Tizen.NUI.Components', 'Tizen.NUI.Components');";
+
 static HOST: OnceLock<Host> = OnceLock::new();
 
 pub fn install(runtime: &Runtime, bridge: EntryPoints) -> Result<(), String> {
@@ -20,8 +28,7 @@ pub fn install(runtime: &Runtime, bridge: EntryPoints) -> Result<(), String> {
     // SAFETY: the runtime's env, on its thread
     let env = unsafe { Env::from_raw(runtime.env() as _) };
     dotnet_interop::napi::install(&env, host, true).map_err(|e| e.to_string())?;
-    // the bridge finds the app's own namespaces; Tizen's assemblies belong to the system
-    runtime.run_script("NSWinRT.dotnet.registerNamespace('Tizen')", "nativescript:tizen")
+    runtime.run_script(NAMESPACES, "nativescript:tizen")
 }
 
 impl JsHost for Host {

@@ -1,10 +1,11 @@
-//! stdout and stderr to the app, which has Tizen's log.
+//! Redirects stdout and stderr to the C# app, which writes them to Tizen's log.
 
 use std::io::{BufRead, BufReader};
 use std::os::fd::FromRawFd;
 use std::sync::Once;
 
-/// (UTF-8 line, length, whether it's an error), called on a thread of its own
+/// Writes a line to the log: (UTF-8 text, length, whether it's an error). Called on a background
+/// thread.
 pub type Print = unsafe extern "C" fn(*const u8, i32, i32);
 
 pub fn redirect(print: Print) {
@@ -23,6 +24,11 @@ pub fn redirect(print: Print) {
             };
             std::thread::spawn(move || {
                 for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
+                    // noise that the TV's own libraries print constantly
+                    if line.starts_with(b"[GC_INFO]") || line.starts_with(b"trigger-event.cpp") {
+                        continue;
+                    }
+                    crate::dev::log(&line);
                     unsafe { print(line.as_ptr(), line.len() as i32, (fd == 2) as i32) };
                 }
             });

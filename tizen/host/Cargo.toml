@@ -27,3 +27,6 @@ default = ["v8"]
 # one engine
 v8 = ["dep:nativescript-v8", "dep:nativescript-napi-buffer"]
 quickjs = ["dep:nativescript-quickjs"]
+
+[profile.release]
+strip = true

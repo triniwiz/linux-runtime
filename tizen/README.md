@@ -1,25 +1,36 @@
 # NativeScript for Tizen
 
-Runs JavaScript with V8 or QuickJS inside a Tizen .NET app on Samsung TVs. JavaScript uses Tizen's
-.NET APIs, such as the NUI controls, and the C libraries the metadata lists.
+Runs NativeScript apps on Samsung TVs, as Tizen .NET apps with V8 or QuickJS. `@nativescript/core`
+draws with Tizen's own NUI controls, and JavaScript can use every .NET API of Tizen and the C
+libraries the metadata lists.
 
 ```js
 const label = new Tizen.NUI.BaseComponents.TextLabel("Hello");
 Tizen.NUI.Window.Instance.Add(label);
 ```
 
-Status: the template runs on a Tizen 9.0 TV. There is no `@nativescript/core` or CLI support yet.
+Apps are made with `ns run tizen`, which needs the npm packages built here, see
+[`npm/README.md`](npm/README.md). Tested on a Tizen 9.0 TV.
 
 ## Layout
 
 | Folder | |
 | --- | --- |
 | `host/` | `libnativescript.so`: the runtime, started by the app on its UI thread |
-| `app/` | `NativeScriptApplication`, the C# class that starts it |
-| `template/` | a TV app; its JavaScript is in `res/app` |
+| `app/` | the .NET app: `NativeScriptApplication` starts the runtime, and `Widgets` has the calls `@nativescript/core` makes most, which skip the .NET bridge |
+| `template/` | the manifest and icon an app starts with |
+| `scripts/`, `npm/` | the npm packages |
 
 .NET calls go through [`dotnet-interop` and `dotnet-bridge`](https://github.com/NativeScript/windows),
 shared with the Windows runtime. C calls work as on Linux.
+
+## Debug builds
+
+TVs have no shell, and apps can't be changed or read from outside. The CLI puts a file `res/dev` in
+debug builds, with a key only the computer that made the build has. With it, the app runs from a copy of its JavaScript
+that the CLI can change, and sends its output to the CLI: [`host/src/dev.rs`](host/src/dev.rs) has
+the protocol. With V8, DevTools can attach on port 9229. Both listen on the TV's own address only,
+which `sdb forward` reaches. Release builds have neither.
 
 ## Building
 
@@ -36,11 +47,11 @@ cargo build --release --target armv7-unknown-linux-gnueabi --no-default-features
 V8 is the default. `rusty_v8` has no library for this target, so build it from source with
 `arm_float_abi="softfp"` and pass it in `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH`.
 
-The template needs these before `dotnet build` (with Tizen's .NET SDK), signing and `sdb install`:
+`scripts/pack-npm.sh <folder>` then makes the packages in `dist/npm`. It needs the .NET SDK, and
+these files in the folder:
 
 | File | From |
 | --- | --- |
-| `template/lib/libnativescript.so` | the build above |
-| `template/lib/libnativescript_icu.so` | V8 only, for languages other than English: `icu/` |
-| `template/res/DotNetBridge.dll` | `dotnet-bridge`, built with `-p:BridgeFramework=net6.0` |
-| `template/res/metadata.bin` | `metadata-generator`, after `gen-sdk.py --target armv7-unknown-linux-gnueabi` |
+| `v8/libnativescript.so`, `quickjs/libnativescript.so` | the build above |
+| `libnativescript_icu.so` | `icu/` |
+| `metadata.bin` | `metadata-generator`, after `gen-sdk.py --target armv7-unknown-linux-gnueabi` |

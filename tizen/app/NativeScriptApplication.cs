@@ -15,12 +15,12 @@ namespace NativeScript
         private delegate void Print(IntPtr text, int length, int isError);
 
         [DllImport("nativescript")]
-        private static extern int ns_start(IntPtr bridge, string metadata, string app, Print print);
+        private static extern int ns_start(IntPtr bridge, IntPtr widgets, string metadata, string app, string data, string cache, Print print);
 
         [DllImport("libc.so.6")]
         private static extern int setenv(string name, string value, int overwrite);
 
-        // native code keeps calling it
+        // keeps the delegate alive, because native code calls it
         private static Print s_print;
 
         protected virtual void Log(string line, bool isError)
@@ -32,22 +32,22 @@ namespace NativeScript
         protected override void OnCreate()
         {
             base.OnCreate();
-            var res = Tizen.Applications.Application.Current.DirectoryInfo.Resource;
+            var directories = Tizen.Applications.Application.Current.DirectoryInfo;
+            var res = directories.Resource;
             var icu = Path.GetFullPath(Path.Combine(res, "../lib/libnativescript_icu.so"));
-            // .NET's own copy of the environment isn't the one native code reads
+            // Environment.SetEnvironmentVariable would only change .NET's copy, which native code doesn't see
             if (File.Exists(icu)) setenv("NS_ICU_LIBRARY", icu, 1);
 
             s_print = (text, length, isError) => Log(Marshal.PtrToStringUTF8(text, length), isError != 0);
 
-            // Built for .NET 6, which Tizen's reference assemblies are older than, so not referenced.
-            var bridge = Assembly.LoadFrom(Path.Combine(res, "DotNetBridge.dll")).GetType("NativeScriptBridge.Bridge", true);
+            var bridge = Assembly.Load("DotNetBridge").GetType("NativeScriptBridge.Bridge", true);
             bridge.GetMethod("SetUIContext").Invoke(null, new object[] { SynchronizationContext.Current });
             var entryPoints = bridge.GetMethod("GetEntryPoints").Invoke(null, null);
             var memory = Marshal.AllocHGlobal(Marshal.SizeOf(entryPoints));
             try
             {
                 Marshal.StructureToPtr(entryPoints, memory, false);
-                ns_start(memory, Path.Combine(res, "metadata.bin"), Path.Combine(res, "app"), s_print);
+                ns_start(memory, Widgets.Entry, Path.Combine(res, "metadata.bin"), Path.Combine(res, "app"), directories.Data, directories.Cache, s_print);
             }
             finally
             {
