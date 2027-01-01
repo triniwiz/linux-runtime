@@ -1,0 +1,2 @@
+[env]
+NS_ICU_PACKAGE = "@nativescript/tizen-icu"

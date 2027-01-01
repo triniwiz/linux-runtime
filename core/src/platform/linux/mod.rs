@@ -13,7 +13,10 @@ pub const TITLE: &str = "Linux";
 pub const MODULE_PREFIXES: &[&str] = &[];
 /// Of those, the modules that load only the exports a script imports.
 pub const LAZY_MODULE_PREFIX: Option<&str> = None;
-pub const ICU_PACKAGE: &str = "@nativescript/linux-icu";
+pub const ICU_PACKAGE: &str = match option_env!("NS_ICU_PACKAGE") {
+    Some(name) => name,
+    None => "@nativescript/linux-icu",
+};
 /// Whether the dynamic linker finds the app's libraries by name.
 pub const APP_NAMESPACE: bool = false;
 

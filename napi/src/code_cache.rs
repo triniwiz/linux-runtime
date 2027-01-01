@@ -9,14 +9,14 @@ use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-/// What an engine that can keep its code provides.
+/// The functions an engine implements to support the code cache.
 #[derive(Clone, Copy)]
 pub struct Engine {
-    /// Runs a script with the code of an earlier launch: (env, source, name, code, its length,
-    /// script, result). The code is null when there is none. Without code that the engine takes,
-    /// `script` is set to what `code` makes it from.
+    /// Runs a script, using cached code if there is any: (env, source, name, cached code or null,
+    /// its length, script, result). If the engine has no cached code or rejects it, it sets
+    /// `script` to a handle that is passed to `code` later to create the cache.
     pub run: unsafe extern "C" fn(napi_env, napi_value, *const c_char, *const u8, usize, *mut *mut c_void, *mut napi_value) -> napi_status,
-    /// Hands the code of `script` to the callback, and frees `script`.
+    /// Creates the cached code of `script`, passes it to the callback, and frees `script`.
     pub code: unsafe extern "C" fn(napi_env, *mut c_void, *mut c_void, unsafe extern "C" fn(*mut c_void, *const u8, usize)),
 }
 
@@ -69,7 +69,7 @@ impl CodeCache {
     }
 }
 
-/// Runs a script of the app, with the code of an earlier launch if there is any.
+/// Runs a script of the app, using the code cached by an earlier launch if there is any.
 pub fn run_script(st: &State, source: &str, path: &Path) -> JsResult<napi_value> {
     let (js, name) = (st.js(), path.to_string_lossy());
     let cache = match st.host.code_cache.get() {

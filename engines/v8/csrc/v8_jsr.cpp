@@ -102,8 +102,8 @@ napi_status js_execute_script(napi_env env, napi_value script, const char *file,
     return napi_run_script_source(env, script, file, result);
 }
 
-// Runs a script with the code of an earlier launch, if V8 still takes it. Otherwise `made` is set to
-// what ns_v8_code makes that code from.
+// Runs a script, using cached code if V8 accepts it. Otherwise sets `made` to the compiled script,
+// which ns_v8_code creates the cache from.
 napi_status ns_v8_run_cached(napi_env env, napi_value source, const char *file, const uint8_t *code,
                              size_t length, void **made, napi_value *result) {
     NAPI_PREAMBLE(env);

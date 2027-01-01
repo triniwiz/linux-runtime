@@ -468,8 +468,8 @@ pub fn importer(st: &State, path: &Path) -> Load<napi_value> {
         .map_err(|_| None)
 }
 
-/// `import()` in a text, or the start of a method named `import`, given what follows the `(`.
-/// Core has both, and parsing a whole bundle for them takes a while on a slow device.
+/// Whether `import(`, followed by `args`, is only text or a method's name and not a call. Checking
+/// this first avoids parsing the whole bundle, which is slow on a TV. `@nativescript/core` has both.
 fn is_not_a_call(args: &str) -> bool {
     let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | ',' | ' ');
     let Some((params, after)) = args.split_once(')') else { return false };
