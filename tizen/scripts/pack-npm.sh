@@ -2,7 +2,7 @@
 # Builds the npm packages for TV apps into dist/npm.
 # Usage: tizen/scripts/pack-npm.sh <folder> [version]
 #   <folder> contains the files from the README's build steps: v8/libnativescript.so,
-#   quickjs/libnativescript.so, libnativescript_icu.so and metadata.bin
+#   quickjs/libnativescript.so, libnativescript_icu.so, metadata.bin and tools/<platform>-<arch>
 #   PACKAGES="v8 quickjs icu" selects the packages, default all
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -37,6 +37,10 @@ pack_runtime() {
   cp -R "$scratch/bin" tizen/template/shared tizen/template/tizen-manifest.xml "$project/"
   cp "$built/$engine/libnativescript.so" "$project/lib/"
   cp "$built/metadata.bin" "$project/res/"
+  # the CLI makes the metadata of plugins' C libraries with it
+  (cd "$built" && for tools in tools/*/; do
+    mkdir -p "$OLDPWD/$out/framework/$tools" && cp -R "$tools"metadata-generator* "${tools}lib" "$OLDPWD/$out/framework/$tools"
+  done)
   sed -e "s|__NAME__|$name|g" -e "s|__ENGINE__|$on|g" tizen/npm/README.md >"$out/README.md"
   package_json "$name" "NativeScript runtime for Samsung TVs ($on)" Apache-2.0 '"framework", "README.md"' \
     "{ \"runtime\": \"tizen\", \"engine\": \"$engine\" }" >"$out/package.json"

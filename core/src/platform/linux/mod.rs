@@ -47,8 +47,10 @@ pub fn library_dirs() -> Vec<PathBuf> {
 }
 
 /// Folders of the app's extra metadata.
-pub fn metadata_dirs(_sdk: &Path) -> Vec<PathBuf> {
-    exe_dir().map(|d| d.join("metadata")).into_iter().collect()
+pub fn metadata_dirs(sdk: &Path) -> Vec<PathBuf> {
+    // an app that loads the runtime isn't the executable, but keeps the SDK's metadata with its own
+    let next_to_sdk = sdk.parent().map(Path::to_path_buf);
+    exe_dir().into_iter().chain(next_to_sdk).map(|d| d.join("metadata")).collect()
 }
 
 /// The file to load for an addon.
