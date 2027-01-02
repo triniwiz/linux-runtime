@@ -19,7 +19,7 @@ package_json() {
   "version": "$version",
   "description": "$2",
   "license": "$3",
-  "repository": "github:triniwiz/linux-runtime",
+  "repository": "github:NativeScript/linux",
   "keywords": ["NativeScript", "Tizen", "Samsung TV"],
   "files": [$4],
   "nativescript": $5

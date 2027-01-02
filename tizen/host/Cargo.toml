@@ -18,7 +18,7 @@ nativescript-napi = { path = "../../napi", features = ["compat"] }
 nativescript-napi-buffer = { path = "../../engines/buffer", optional = true }
 nativescript-v8 = { path = "../../engines/v8", optional = true }
 nativescript-quickjs = { path = "../../engines/quickjs", optional = true }
-dotnet-interop = { git = "https://github.com/NativeScript/windows", rev = "238ab7153550bcbb72e5870da33e7ccd325ed798", features = ["napi"] }
+dotnet-interop = { git = "https://github.com/NativeScript/windows", rev = "ec3ac72b75881d0b7a86958ecf6272152cdbc0d7", features = ["napi"] }
 napi = { version = "2", default-features = false, features = ["napi8"] }
 libc = "0.2"
 
