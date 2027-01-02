@@ -68,12 +68,23 @@ pub fn register(isolate: usize) {
     if ISOLATE.get() == isolate {
         return;
     }
-    let Some(st) = current() else { return };
+    let Some(st) = current() else { return run_early(isolate) };
     ISOLATE.set(isolate);
     let mut registry = REGISTRY.lock().unwrap();
     registry.loops.insert(isolate, st.main_loop.clone());
     for (pending, delay) in registry.early.remove(&isolate).unwrap_or_default() {
         attach(&st.main_loop, pending, delay);
+    }
+}
+
+/// Without a runtime there's no loop that could run the tasks later.
+fn run_early(isolate: usize) {
+    let due = match REGISTRY.lock().unwrap().early.get_mut(&isolate) {
+        Some(early) => early.extract_if(.., |(_, delay)| *delay == 0.0).collect::<Vec<_>>(),
+        None => return,
+    };
+    for (pending, _) in due {
+        pending.task.run();
     }
 }
 
