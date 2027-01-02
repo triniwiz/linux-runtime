@@ -21,6 +21,9 @@ Apps are made with `ns run tizen`, which needs the npm packages built here, see
 | `template/` | the manifest and icon an app starts with |
 | `scripts/`, `npm/` | the npm packages |
 
+`NativeGLView` is a view that an addon draws with OpenGL ES. Addons go in the app's `lib` folder and
+load with `require("system_lib://<name>.node")`.
+
 .NET calls go through [`dotnet-interop` and `dotnet-bridge`](https://github.com/NativeScript/windows),
 shared with the Windows runtime. C calls work as on Linux.
 

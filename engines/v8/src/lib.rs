@@ -49,6 +49,17 @@ pub const CODE: nativescript_napi::code_cache::Engine = {
     nativescript_napi::code_cache::Engine { run: ns_v8_run_cached, code: ns_v8_code }
 };
 
+/// Collects all garbage, for when the system runs out of memory.
+///
+/// # Safety
+/// `env` is the env of a runtime on this thread.
+pub unsafe fn low_memory(env: nativescript_napi::sys::napi_env) {
+    extern "C" {
+        fn ns_v8_low_memory(env: nativescript_napi::sys::napi_env);
+    }
+    ns_v8_low_memory(env);
+}
+
 /// Runs the platform's foreground tasks for `isolate` (from js_execute_pending_jobs).
 #[no_mangle]
 pub unsafe extern "C" fn ns_v8_pump(isolate: *mut v8::RealIsolate) {

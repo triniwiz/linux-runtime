@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Tizen.Applications;
 using Tizen.NUI;
 using Path = System.IO.Path;
 
@@ -17,6 +18,9 @@ namespace NativeScript
         [DllImport("nativescript")]
         private static extern int ns_start(IntPtr bridge, IntPtr widgets, string metadata, string app, string data, string cache, Print print);
 
+        [DllImport("nativescript")]
+        private static extern void ns_low_memory();
+
         [DllImport("libc.so.6")]
         private static extern int setenv(string name, string value, int overwrite);
 
@@ -27,6 +31,12 @@ namespace NativeScript
         {
             if (isError) Tizen.Log.Error("NativeScript", line);
             else Tizen.Log.Info("NativeScript", line);
+        }
+
+        protected override void OnLowMemory(LowMemoryEventArgs e)
+        {
+            if (e.LowMemoryStatus == LowMemoryStatus.SoftWarning || e.LowMemoryStatus == LowMemoryStatus.HardWarning) ns_low_memory();
+            base.OnLowMemory(e);
         }
 
         protected override void OnCreate()

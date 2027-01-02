@@ -10,7 +10,7 @@ use dotnet_interop::EntryPoints;
 use nativescript_core::{bundle, config};
 use nativescript_napi::Runtime;
 use std::cell::RefCell;
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,6 +21,17 @@ const ENGINE: &str = "quickjs";
 
 thread_local! {
     static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+}
+
+/// Lets addons find Node-API: .NET loads this library without adding its symbols to the process's.
+fn share_symbols() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = nativescript_core::platform::runtime_library().and_then(|path| CString::new(path.as_os_str().as_bytes()).ok());
+    // SAFETY: the library is already loaded, and stays so
+    let shared = path.is_some_and(|path| unsafe { !libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD | libc::RTLD_GLOBAL).is_null() });
+    if !shared {
+        eprintln!("NativeScript: native addons can't be loaded: {}", nativescript_core::dlerror());
+    }
 }
 
 /// Starts the runtime on the calling thread and runs the app. Returns 0, or 1 after logging the
@@ -43,6 +54,19 @@ pub unsafe extern "C" fn ns_start(bridge: *const EntryPoints, widgets: nui::Call
             1
         }
     }
+}
+
+/// The system is low on memory. Collects garbage, as JavaScript objects may keep a lot more outside
+/// of the engine than it knows, such as textures.
+#[no_mangle]
+pub extern "C" fn ns_low_memory() {
+    #[cfg(feature = "v8")]
+    RUNTIME.with_borrow(|runtime| {
+        if let Some(runtime) = runtime {
+            // SAFETY: the runtime is this thread's
+            unsafe { nativescript_v8::low_memory(runtime.env()) };
+        }
+    });
 }
 
 fn start(bridge: EntryPoints, widgets: nui::Call, metadata: &str, packaged: &Path, data: &Path, cache: &str) -> Result<(), String> {
@@ -74,6 +98,7 @@ fn start(bridge: EntryPoints, widgets: nui::Call, metadata: &str, packaged: &Pat
             eprintln!("{e}");
         }
     }
+    share_symbols();
     dotnet::install(&runtime, bridge)?;
     nui::install(&runtime, widgets);
     let app = app.to_path_buf();

@@ -102,6 +102,10 @@ napi_status js_execute_script(napi_env env, napi_value script, const char *file,
     return napi_run_script_source(env, script, file, result);
 }
 
+void ns_v8_low_memory(napi_env env) {
+    env->isolate->LowMemoryNotification();
+}
+
 // Runs a script, using cached code if V8 accepts it. Otherwise sets `made` to the compiled script,
 // which ns_v8_code creates the cache from.
 napi_status ns_v8_run_cached(napi_env env, napi_value source, const char *file, const uint8_t *code,
