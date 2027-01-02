@@ -9,7 +9,7 @@ mod nui;
 use dotnet_interop::EntryPoints;
 use nativescript_core::{bundle, config};
 use nativescript_napi::Runtime;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,7 +20,8 @@ const ENGINE: &str = "v8";
 const ENGINE: &str = "quickjs";
 
 thread_local! {
-    static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    /// Never dropped: when the app's thread ends, NUI and .NET are gone, and JavaScript can't run without them.
+    static RUNTIME: Cell<Option<&'static Runtime>> = const { Cell::new(None) };
 }
 
 /// Lets addons find Node-API: .NET loads this library without adding its symbols to the process's.
@@ -61,16 +62,14 @@ pub unsafe extern "C" fn ns_start(bridge: *const EntryPoints, widgets: nui::Call
 #[no_mangle]
 pub extern "C" fn ns_low_memory() {
     #[cfg(feature = "v8")]
-    RUNTIME.with_borrow(|runtime| {
-        if let Some(runtime) = runtime {
-            // SAFETY: the runtime is this thread's
-            unsafe { nativescript_v8::low_memory(runtime.env()) };
-        }
-    });
+    if let Some(runtime) = RUNTIME.get() {
+        // SAFETY: the runtime is this thread's
+        unsafe { nativescript_v8::low_memory(runtime.env()) };
+    }
 }
 
 fn start(bridge: EntryPoints, widgets: nui::Call, metadata: &str, packaged: &Path, data: &Path, cache: &str) -> Result<(), String> {
-    if RUNTIME.with_borrow(Option::is_some) {
+    if RUNTIME.get().is_some() {
         return Err("already running".into());
     }
     let dev = dev::Dev::new(packaged, data);
@@ -106,10 +105,7 @@ fn start(bridge: EntryPoints, widgets: nui::Call, metadata: &str, packaged: &Pat
         dev.listen(runtime.main_loop());
     }
     // kept even if the entry script throws, so that timers and events it already set up still run
+    let runtime: &'static Runtime = Box::leak(Box::new(runtime));
     RUNTIME.set(Some(runtime));
-    RUNTIME.with(|r| {
-        // SAFETY: only `start` sets the runtime, and it does so once
-        let runtime = unsafe { (*r.as_ptr()).as_ref().unwrap() };
-        runtime.run_file(&app)
-    })
+    runtime.run_file(&app)
 }
