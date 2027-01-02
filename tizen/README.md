@@ -21,6 +21,10 @@ Apps are made with `ns run tizen`, which needs the npm packages built here, see
 | `template/` | the manifest and icon an app starts with |
 | `scripts/`, `npm/` | the npm packages |
 
+A plugin with a C library puts it in `platforms/tizen/lib` and its headers in `platforms/tizen/include`.
+The CLI makes the metadata for them, which the app keeps in `res/metadata`. It reads the headers without
+the TV's own, so they can only include the ones for C's types (`stdint.h`, `stdbool.h`, `stddef.h`, …).
+
 `NativeGLView` is a view that an addon draws with OpenGL ES. Addons go in the app's `lib` folder and
 load with `require("system_lib://<name>.node")`.
 
@@ -58,3 +62,4 @@ these files in the folder:
 | `v8/libnativescript.so`, `quickjs/libnativescript.so` | the build above |
 | `libnativescript_icu.so` | `icu/` |
 | `metadata.bin` | `metadata-generator`, after `gen-sdk.py --target armv7-unknown-linux-gnueabi` |
+| `tools/<platform>-<arch>/` | `metadata-generator` with its `lib/clang`, for the computers that apps are built on (`darwin-arm64`, `linux-x64`, …) |

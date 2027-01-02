@@ -41,12 +41,14 @@ ns run tizen
 | `shared/res/icon.png` | icon |
 | `lib/*.so`, `bin/*.dll` | native libraries and .NET assemblies of the app |
 
-Plugins have the same folders in `platforms/tizen`.
+Plugins have the same folders in `platforms/tizen`. With a C library's headers in `include`, JavaScript
+can call its functions.
 
 ## Contents
 
 - `framework/project/`: an app's package without its JavaScript: `libnativescript.so`, the .NET
   assemblies, and the metadata of the C libraries
+- `framework/tools/<darwin-arm64|...>/`: the metadata generator, used by the CLI
 
 Documentation and source: [github.com/triniwiz/linux-runtime](https://github.com/triniwiz/linux-runtime/tree/main/tizen).
 
