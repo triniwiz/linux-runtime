@@ -317,7 +317,7 @@ dependencies = [
 [[package]]
 name = "dotnet-interop"
 version = "0.1.0"
-source = "git+https://github.com/NativeScript/windows?rev=238ab7153550bcbb72e5870da33e7ccd325ed798#238ab7153550bcbb72e5870da33e7ccd325ed798"
+source = "git+https://github.com/NativeScript/windows?rev=ec3ac72b75881d0b7a86958ecf6272152cdbc0d7#ec3ac72b75881d0b7a86958ecf6272152cdbc0d7"
 dependencies = [
  "napi",
 ]

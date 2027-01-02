@@ -33,7 +33,8 @@ packages="${packages%/}"
 # the bridge is in the same repository as dotnet-interop, so use the commit host/Cargo.toml pins
 interop="$(cargo metadata --manifest-path host/Cargo.toml --format-version 1 |
   node -e 'const { packages } = JSON.parse(require("fs").readFileSync(0)); console.log(packages.find((p) => p.name === "dotnet-interop").manifest_path)')"
-build() { dotnet build -c Release -v quiet --nologo "$@" >"$scratch/log" || { cat "$scratch/log" >&2; exit 1; }; }
+# without debug information, which has the paths of the computer that builds
+build() { dotnet build -c Release -p:DebugType=none -v quiet --nologo "$@" >"$scratch/log" || { cat "$scratch/log" >&2; exit 1; }; }
 cp -R "$(dirname "$interop")/../dotnet-bridge" "$scratch/bridge"
 build "$scratch/bridge" -p:BridgeFramework=net6.0 -o "$scratch/il"
 build app -o "$scratch/il"
