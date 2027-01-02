@@ -1,2 +1,6 @@
 [env]
 NS_ICU_PACKAGE = "@nativescript/tizen-icu"
+
+# Rust doesn't use the processor's floating point unit for this target by default.
+[target.armv7-unknown-linux-gnueabi]
+rustflags = ["-C", "target-feature=-soft-float,+neon"]
