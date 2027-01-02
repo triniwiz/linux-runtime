@@ -78,7 +78,10 @@ namespace NativeScript
                 for (var i = 0u; i < 16; i++) matrix[i] = input.Mvp.ValueOfIndex(i);
                 var box = input.ClippingBox;
                 var clip = stackalloc[] { box.X, box.Y, box.Width, box.Height };
-                if (_render(_data, matrix, input.Size.Width, input.Size.Height, clip) != 0) Volatile.Write(ref _idleFrames, 0);
+                var state = GLState.Save();
+                var waits = _render(_data, matrix, input.Size.Width, input.Size.Height, clip) != 0;
+                state.Restore();
+                if (waits) Volatile.Write(ref _idleFrames, 0);
                 else if (Interlocked.Increment(ref _idleFrames) == IdleFrames) UIThread.Post(_rest);
                 return 1;
             }
