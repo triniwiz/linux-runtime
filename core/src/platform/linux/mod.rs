@@ -4,6 +4,7 @@ pub mod glib;
 pub mod gobject;
 pub mod main_loop;
 
+use std::ffi::{c_void, CStr};
 use std::path::{Path, PathBuf};
 
 /// `process.platform`, the `ns:native/<name>` namespace and the app's package.json key.
@@ -24,9 +25,25 @@ fn exe_dir() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
+/// The library this code is in, unless it's linked into the executable.
+pub fn runtime_library() -> Option<PathBuf> {
+    // SAFETY: dladdr fills `info` for an address in a loaded object; its strings live as long
+    let path = unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(runtime_library as *const c_void, &mut info) == 0 || info.dli_fname.is_null() {
+            return None;
+        }
+        CStr::from_ptr(info.dli_fname).to_string_lossy().into_owned()
+    };
+    let path = std::fs::canonicalize(path).ok()?;
+    (std::env::current_exe().ok()? != path).then_some(path)
+}
+
 /// Folders of the app's native libraries.
 pub fn library_dirs() -> Vec<PathBuf> {
-    exe_dir().map(|d| d.join("lib")).into_iter().collect()
+    // an app that loads the runtime, such as a .NET one, keeps its libraries together
+    let next_to_runtime = runtime_library().and_then(|library| Some(library.parent()?.to_path_buf()));
+    exe_dir().map(|d| d.join("lib")).into_iter().chain(next_to_runtime).collect()
 }
 
 /// Folders of the app's extra metadata.
@@ -43,7 +60,7 @@ pub fn addon_file(path: PathBuf) -> PathBuf {
 ///
 /// # Safety
 /// `_init` is the init function of an addon that's just loaded.
-pub unsafe fn bind_addon(_init: *const std::ffi::c_void) {}
+pub unsafe fn bind_addon(_init: *const c_void) {}
 
 /// Whether V8 has to run without generating code.
 pub fn jitless() -> bool {

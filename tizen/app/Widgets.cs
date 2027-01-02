@@ -21,12 +21,12 @@ namespace NativeScript
             Text = 40, TextColor, Font, Align, Lines, Padding, LetterSpacing, LineHeight, Decoration, TextShadow, Measure,
             Image = 60, Fitting, Tint, ImageSize,
             Hint = 70, InputType, Secure, MaxLength, Editable, Select, InputText, Edit,
-            WindowStart = 90, WindowSize, WindowColor, AddRoot, RemoveRoot, Dpi, Exit,
+            WindowStart = 90, WindowSize, WindowColor, AddRoot, RemoveRoot, Dpi, Exit, Frames,
         }
 
         private enum Kind { View, Label, Image, Field, Editor }
 
-        private enum EventKind { Focus = 1, Blur, Touch, Text, Return, Ready, Finished, Key, Resized, Visibility, Keyboard }
+        private enum EventKind { Focus = 1, Blur, Touch, Text, Return, Ready, Finished, Key, Resized, Visibility, Keyboard, Tick }
 
         [DllImport("nativescript")]
         private static extern int ns_nui_event(int id, int kind, double a, double b, double c, byte* text, int length);
@@ -35,6 +35,7 @@ namespace NativeScript
         private static readonly Stack<int> s_free = new Stack<int>();
         private static readonly Dictionary<int, PropertyMap> s_fontStyles = new Dictionary<int, PropertyMap>();
         private static readonly Dictionary<int, (float size, int key, string family)> s_fonts = new Dictionary<int, (float, int, string)>();
+        private static FrameClock s_frames;
         private static readonly Dictionary<int, Animation> s_animations = new Dictionary<int, Animation>();
 
         internal static IntPtr Entry => (IntPtr)(delegate* unmanaged[Cdecl]<int, int, double*, int, byte*, int, IntPtr>)&Call;
@@ -185,6 +186,7 @@ namespace NativeScript
                 case Op.AddRoot: Window.Instance.Add(view); break;
                 case Op.RemoveRoot: Window.Instance.Remove(view); break;
                 case Op.Dpi: return Window.Instance.Dpi.X;
+                case Op.Frames: (s_frames ??= new FrameClock(time => Send(0, EventKind.Tick, time))).Running = n[0] != 0; break;
                 case Op.Exit: NUIApplicationBase.Current.Exit(); break;
                 default: throw new ArgumentException("unknown operation");
             }
