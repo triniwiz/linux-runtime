@@ -2,8 +2,9 @@
 //! set up here since the C++ shim can't create one.
 
 mod inspector;
+mod tasks;
 
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::OnceLock;
 
 static PLATFORM: OnceLock<v8::SharedRef<v8::Platform>> = OnceLock::new();
@@ -31,7 +32,7 @@ pub fn init(flags: &str) {
             v8::V8::set_flags_from_string("--jitless");
         }
         init_icu();
-        let platform = v8::new_default_platform(0, false).make_shared();
+        let platform = v8::new_custom_platform(0, false, false, tasks::Platform).make_shared();
         v8::V8::initialize_platform(platform.clone());
         v8::V8::initialize();
         platform
@@ -41,7 +42,6 @@ pub fn init(flags: &str) {
 /// V8's side of the code cache. Pass it to `Runtime::cache_code`.
 pub const CODE: nativescript_napi::code_cache::Engine = {
     use nativescript_napi::sys::{napi_env, napi_status, napi_value};
-    use std::ffi::c_void;
     extern "C" {
         fn ns_v8_run_cached(env: napi_env, source: napi_value, file: *const c_char, code: *const u8, length: usize, made: *mut *mut c_void, result: *mut napi_value) -> napi_status;
         fn ns_v8_code(env: napi_env, made: *mut c_void, out: *mut c_void, take: unsafe extern "C" fn(*mut c_void, *const u8, usize));
@@ -60,13 +60,10 @@ pub unsafe fn low_memory(env: nativescript_napi::sys::napi_env) {
     ns_v8_low_memory(env);
 }
 
-/// Runs the platform's foreground tasks for `isolate` (from js_execute_pending_jobs).
+/// Called before pending jobs run, when the runtime has its loop.
 #[no_mangle]
-pub unsafe extern "C" fn ns_v8_pump(isolate: *mut v8::RealIsolate) {
-    if let (Some(platform), false) = (PLATFORM.get(), isolate.is_null()) {
-        let isolate = v8::Isolate::from_raw_ptr(isolate);
-        while v8::Platform::pump_message_loop(platform, &isolate, false) {}
-    }
+pub extern "C" fn ns_v8_register_tasks(isolate: *mut c_void) {
+    tasks::register(isolate as usize);
 }
 
 /// Creates an isolate and enters it on this thread until it is disposed. It is created in Rust
@@ -83,7 +80,10 @@ pub unsafe extern "C" fn ns_v8_isolate_new(allocator: *mut v8::Allocator, owner:
 #[no_mangle]
 pub unsafe extern "C" fn ns_v8_isolate_dispose(owner: *mut v8::OwnedIsolate) {
     inspector::stop();
-    drop(Box::from_raw(owner));
+    let owner = Box::from_raw(owner);
+    let isolate = std::mem::transmute::<v8::UnsafeRawIsolatePtr, *mut c_void>(owner.as_raw_isolate_ptr());
+    drop(owner);
+    tasks::unregister(isolate as usize);
 }
 
 #[no_mangle]

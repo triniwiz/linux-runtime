@@ -13,7 +13,7 @@ struct napi_runtime__ {
 };
 
 extern "C" void ns_v8_fatal_error(const char *location, const char *message);
-extern "C" void ns_v8_pump(v8::Isolate *isolate);
+extern "C" void ns_v8_register_tasks(v8::Isolate *isolate);
 extern "C" v8::Isolate *ns_v8_isolate_new(v8::ArrayBuffer::Allocator *allocator, void **owner);
 extern "C" void ns_v8_isolate_dispose(void *owner);
 extern "C" int ns_v8_debugger_start(v8::Isolate *isolate, v8::Context *context, const void *host);
@@ -136,10 +136,10 @@ void ns_v8_code(napi_env env, void *made, void *out, void (*take)(void *, const 
     if (code) take(out, code->data, code->length);
 }
 
-// Platform tasks, then microtasks; a throw is left pending for the host.
+// Runs microtasks; a throw is left pending for the host.
 napi_status js_execute_pending_jobs(napi_env env) {
     v8::Isolate *isolate = env->isolate;
-    ns_v8_pump(isolate);
+    ns_v8_register_tasks(isolate);
     v8::HandleScope scope(isolate);
     env->DrainPendingFinalizers();
     v8::TryCatch tc(isolate);
